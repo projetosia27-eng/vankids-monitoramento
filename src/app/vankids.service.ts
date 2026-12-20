@@ -1,0 +1,871 @@
+import { Injectable } from '@angular/core';
+import { RealtimeChannel } from '@supabase/supabase-js';
+import { supabase } from '../lib/supabase';
+import {
+  Bairro,
+  Crianca,
+  Escola,
+  Parada,
+  Posicao,
+  Presenca,
+  Rota,
+  RotaEscola,
+  StatusPresenca,
+  StatusVinculo,
+  TipoEscola,
+  Vinculo,
+} from './models/vankids.models';
+import { formatSupabaseError, getTodayIsoDate } from './utils/error-messages';
+
+@Injectable({
+  providedIn: 'root',
+})
+export class VanKidsService {
+  private escolasCaieirasCache: Escola[] | null = null;
+  private escolasCaieirasInFlight: Promise<Escola[]> | null = null;
+  private bairrosCaieirasCache: Bairro[] | null = null;
+  private bairrosCaieirasInFlight: Promise<Bairro[]> | null = null;
+
+  // ---------------- CATÁLOGO CAIEIRAS (Escolas & Bairros) ----------------
+  async getEscolasCaieiras(forceRefresh = false): Promise<Escola[]> {
+    if (!forceRefresh && this.escolasCaieirasCache) {
+      return this.escolasCaieirasCache;
+    }
+    if (!forceRefresh && this.escolasCaieirasInFlight) {
+      return this.escolasCaieirasInFlight;
+    }
+
+    this.escolasCaieirasInFlight = (async () => {
+      const { data, error } = await supabase
+        .from('escolas')
+        .select('id, nome, tipo, endereco, motorista_id, bairros(nome)')
+        .eq('cidade', 'Caieiras')
+        .order('nome', { ascending: true });
+
+      if (error) {
+        throw new Error(formatSupabaseError(error, 'Erro ao carregar escolas de Caieiras.'));
+      }
+      const list = (data ?? []) as unknown as Escola[];
+      this.escolasCaieirasCache = list;
+      return list;
+    })();
+
+    try {
+      return await this.escolasCaieirasInFlight;
+    } finally {
+      this.escolasCaieirasInFlight = null;
+    }
+  }
+
+  async getBairrosCaieiras(forceRefresh = false): Promise<Bairro[]> {
+    if (!forceRefresh && this.bairrosCaieirasCache) {
+      return this.bairrosCaieirasCache;
+    }
+    if (!forceRefresh && this.bairrosCaieirasInFlight) {
+      return this.bairrosCaieirasInFlight;
+    }
+
+    this.bairrosCaieirasInFlight = (async () => {
+      const { data, error } = await supabase
+        .from('bairros')
+        .select('id, nome')
+        .eq('cidade', 'Caieiras')
+        .order('nome', { ascending: true });
+
+      if (error) {
+        throw new Error(formatSupabaseError(error, 'Erro ao carregar bairros de Caieiras.'));
+      }
+      const list = (data ?? []) as Bairro[];
+      this.bairrosCaieirasCache = list;
+      return list;
+    })();
+
+    try {
+      return await this.bairrosCaieirasInFlight;
+    } finally {
+      this.bairrosCaieirasInFlight = null;
+    }
+  }
+
+  async createBairroCaieiras(nome: string): Promise<Bairro> {
+    const { data, error } = await supabase
+      .from('bairros')
+      .insert({
+        cidade: 'Caieiras',
+        nome: nome.trim(),
+      })
+      .select('id, nome')
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao cadastrar bairro.'));
+    const created = data as Bairro;
+    if (this.bairrosCaieirasCache) {
+      this.bairrosCaieirasCache = [...this.bairrosCaieirasCache, created].sort((a, b) =>
+        a.nome.localeCompare(b.nome, 'pt-BR')
+      );
+    }
+    return created;
+  }
+
+  async createEscolaCatalogo(payload: {
+    motorista_id: string;
+    nome: string;
+    tipo: TipoEscola;
+    bairro_id?: string | null;
+    endereco?: string | null;
+  }): Promise<Escola> {
+    const insertData: Record<string, unknown> = {
+      motorista_id: payload.motorista_id,
+      nome: payload.nome.trim(),
+      tipo: payload.tipo,
+      cidade: 'Caieiras',
+    };
+    if (payload.bairro_id) {
+      insertData['bairro_id'] = payload.bairro_id;
+    }
+    if (payload.endereco?.trim()) {
+      insertData['endereco'] = payload.endereco.trim();
+    }
+
+    const { data, error } = await supabase
+      .from('escolas')
+      .insert(insertData)
+      .select('id, nome, tipo, endereco, motorista_id, bairros(nome)')
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao cadastrar escola.'));
+    const created = data as unknown as Escola;
+    if (this.escolasCaieirasCache) {
+      this.escolasCaieirasCache = [...this.escolasCaieirasCache, created].sort((a, b) =>
+        a.nome.localeCompare(b.nome, 'pt-BR')
+      );
+    }
+    return created;
+  }
+
+  // ---------------- ESCOLAS (Motorista) ----------------
+  async getEscolas(motoristaId: string): Promise<Escola[]> {
+    const { data, error } = await supabase
+      .from('escolas')
+      .select('*')
+      .eq('motorista_id', motoristaId)
+      .order('nome', { ascending: true });
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar escolas.'));
+    return (data ?? []) as Escola[];
+  }
+
+  async createEscola(payload: {
+    motorista_id: string;
+    nome: string;
+    endereco: string;
+  }): Promise<Escola> {
+    const { data, error } = await supabase
+      .from('escolas')
+      .insert({
+        motorista_id: payload.motorista_id,
+        nome: payload.nome.trim(),
+        endereco: payload.endereco.trim(),
+      })
+      .select()
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao cadastrar escola.'));
+    return data as Escola;
+  }
+
+  async updateEscola(
+    id: string,
+    motoristaId: string,
+    payload: { nome: string; endereco: string }
+  ): Promise<Escola> {
+    const { data, error } = await supabase
+      .from('escolas')
+      .update({
+        nome: payload.nome.trim(),
+        endereco: payload.endereco.trim(),
+      })
+      .eq('id', id)
+      .eq('motorista_id', motoristaId)
+      .select()
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar escola.'));
+    return data as Escola;
+  }
+
+  async deleteEscola(id: string, motoristaId: string): Promise<void> {
+    const { error } = await supabase
+      .from('escolas')
+      .delete()
+      .eq('id', id)
+      .eq('motorista_id', motoristaId);
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao excluir escola.'));
+  }
+
+  private normalizeRota(rota: Rota): Rota {
+    return {
+      ...rota,
+      rota_escolas: [...(rota.rota_escolas ?? [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0)),
+      paradas: [...(rota.paradas ?? [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0)),
+    };
+  }
+
+  // ---------------- ROTAS (Motorista) ----------------
+  async getRotas(motoristaId: string): Promise<Rota[]> {
+    const { data, error } = await supabase
+      .from('rotas')
+      .select(
+        '*, rota_escolas(ordem, escola_id, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(*, bairros(nome))'
+      )
+      .eq('motorista_id', motoristaId)
+      .order('nome', { ascending: true })
+      .order('ordem', { referencedTable: 'rota_escolas', ascending: true });
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar rotas.'));
+    return ((data ?? []) as unknown as Rota[]).map((r) => this.normalizeRota(r));
+  }
+
+  async getRotaEscolas(rotaId: string): Promise<RotaEscola[]> {
+    const { data, error } = await supabase
+      .from('rota_escolas')
+      .select('rota_id, escola_id, ordem, escolas(id, nome, tipo, endereco, bairros(nome))')
+      .eq('rota_id', rotaId)
+      .order('ordem', { ascending: true });
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar escolas da rota.'));
+    return (data ?? []) as unknown as RotaEscola[];
+  }
+
+  async createRota(payload: {
+    motorista_id: string;
+    escola_ids: string[];
+    nome: string;
+    turno: string;
+  }): Promise<Rota> {
+    if (payload.escola_ids.length === 0) {
+      throw new Error('Selecione pelo menos 1 escola para criar a rota.');
+    }
+
+    const codigo_convite = this.generateInviteCode();
+    const { data, error } = await supabase
+      .from('rotas')
+      .insert({
+        motorista_id: payload.motorista_id,
+        nome: payload.nome.trim(),
+        turno: payload.turno,
+        codigo_convite,
+        ativa: false,
+      })
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa')
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao criar rota.'));
+    const createdRota = data as unknown as Rota;
+
+    const linksPayload = payload.escola_ids.map((escolaId, idx) => ({
+      rota_id: createdRota.id,
+      escola_id: escolaId,
+      ordem: idx + 1,
+    }));
+
+    const { error: relError } = await supabase.from('rota_escolas').insert(linksPayload);
+    if (relError) {
+      // Roll back the empty route if linking schools fails
+      await supabase.from('rotas').delete().eq('id', createdRota.id).eq('motorista_id', payload.motorista_id);
+      throw new Error(formatSupabaseError(relError, 'Erro ao vincular escolas à rota.'));
+    }
+
+    const rotaEscolas = await this.getRotaEscolas(createdRota.id);
+    return this.normalizeRota({
+      ...createdRota,
+      rota_escolas: rotaEscolas,
+      paradas: [],
+    });
+  }
+
+  async updateRota(
+    id: string,
+    motoristaId: string,
+    payload: { escola_ids: string[]; nome: string; turno: string }
+  ): Promise<Rota> {
+    if (payload.escola_ids.length === 0) {
+      throw new Error('Selecione pelo menos 1 escola para a rota.');
+    }
+
+    const { data, error } = await supabase
+      .from('rotas')
+      .update({
+        nome: payload.nome.trim(),
+        turno: payload.turno,
+      })
+      .eq('id', id)
+      .eq('motorista_id', motoristaId)
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa')
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar rota.'));
+
+    const { error: delError } = await supabase.from('rota_escolas').delete().eq('rota_id', id);
+    if (delError) {
+      throw new Error(formatSupabaseError(delError, 'Erro ao atualizar escolas da rota.'));
+    }
+
+    const linksPayload = payload.escola_ids.map((escolaId, idx) => ({
+      rota_id: id,
+      escola_id: escolaId,
+      ordem: idx + 1,
+    }));
+
+    const { error: insError } = await supabase.from('rota_escolas').insert(linksPayload);
+    if (insError) {
+      throw new Error(formatSupabaseError(insError, 'Erro ao salvar escolas da rota.'));
+    }
+
+    const rotaEscolas = await this.getRotaEscolas(id);
+    return this.normalizeRota({
+      ...(data as unknown as Rota),
+      rota_escolas: rotaEscolas,
+    });
+  }
+
+  async setRotaAtiva(id: string, motoristaId: string, ativa: boolean): Promise<Rota> {
+    const { data, error } = await supabase
+      .from('rotas')
+      .update({ ativa })
+      .eq('id', id)
+      .eq('motorista_id', motoristaId)
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa')
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar status da rota.'));
+    return data as Rota;
+  }
+
+  async deleteRota(id: string, motoristaId: string): Promise<void> {
+    const { error } = await supabase
+      .from('rotas')
+      .delete()
+      .eq('id', id)
+      .eq('motorista_id', motoristaId);
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao excluir rota.'));
+  }
+
+  private generateInviteCode(): string {
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let code = '';
+    for (let i = 0; i < 6; i++) {
+      code += chars.charAt(Math.floor(Math.random() * chars.length));
+    }
+    return code;
+  }
+
+  // ---------------- PARADAS (Motorista) ----------------
+  async getParadas(rotaId: string): Promise<Parada[]> {
+    const { data, error } = await supabase
+      .from('paradas')
+      .select('*, bairros(nome)')
+      .eq('rota_id', rotaId)
+      .order('ordem', { ascending: true });
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar paradas.'));
+    return (data ?? []) as unknown as Parada[];
+  }
+
+  async createParada(payload: {
+    rota_id: string;
+    nome: string;
+    endereco?: string | null;
+    bairro_id?: string | null;
+    ordem: number;
+    lat?: number | null;
+    lng?: number | null;
+  }): Promise<Parada> {
+    const insertData: Record<string, unknown> = {
+      rota_id: payload.rota_id,
+      nome: payload.nome.trim(),
+      ordem: payload.ordem,
+      bairro_id: payload.bairro_id || null,
+    };
+    if (payload.endereco?.trim()) insertData['endereco'] = payload.endereco.trim();
+    if (payload.lat !== undefined && payload.lat !== null) insertData['lat'] = payload.lat;
+    if (payload.lng !== undefined && payload.lng !== null) insertData['lng'] = payload.lng;
+
+    const { data, error } = await supabase
+      .from('paradas')
+      .insert(insertData)
+      .select('*, bairros(nome)')
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao cadastrar parada.'));
+    return data as unknown as Parada;
+  }
+
+  async updateParada(
+    id: string,
+    payload: {
+      nome: string;
+      endereco?: string | null;
+      bairro_id?: string | null;
+      ordem: number;
+      lat?: number | null;
+      lng?: number | null;
+    }
+  ): Promise<Parada> {
+    const updateData: Record<string, unknown> = {
+      nome: payload.nome.trim(),
+      ordem: payload.ordem,
+      bairro_id: payload.bairro_id || null,
+    };
+    if (payload.endereco !== undefined) updateData['endereco'] = payload.endereco?.trim() || null;
+    if (payload.lat !== undefined) updateData['lat'] = payload.lat;
+    if (payload.lng !== undefined) updateData['lng'] = payload.lng;
+
+    const { data, error } = await supabase
+      .from('paradas')
+      .update(updateData)
+      .eq('id', id)
+      .select('*, bairros(nome)')
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar parada.'));
+    return data as unknown as Parada;
+  }
+
+  async deleteParada(id: string): Promise<void> {
+    const { error } = await supabase
+      .from('paradas')
+      .delete()
+      .eq('id', id);
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao excluir parada.'));
+  }
+
+  // ---------------- VÍNCULOS (Motorista) ----------------
+  async getVinculosDaRota(rotaId: string): Promise<Vinculo[]> {
+    const { data, error } = await supabase
+      .from('vinculos')
+      .select(
+        '*, criancas(nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, nome, ordem, lat, lng, bairro_id, bairros(nome))'
+      )
+      .eq('rota_id', rotaId);
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar vínculos da rota.'));
+    return (data ?? []) as unknown as Vinculo[];
+  }
+
+  async getVinculosPendentesDoMotorista(motoristaId: string): Promise<Vinculo[]> {
+    const { data, error } = await supabase
+      .from('vinculos')
+      .select(
+        '*, criancas(nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(nome, bairros(nome)), rotas!inner(id, nome, turno, motorista_id)'
+      )
+      .eq('rotas.motorista_id', motoristaId)
+      .eq('status', 'pendente');
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar solicitações pendentes.'));
+    return (data ?? []) as unknown as Vinculo[];
+  }
+
+  async updateVinculoStatus(vinculoId: string, status: StatusVinculo): Promise<Vinculo> {
+    const { data, error } = await supabase
+      .from('vinculos')
+      .update({ status })
+      .eq('id', vinculoId)
+      .select()
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar status do vínculo.'));
+    return data as Vinculo;
+  }
+
+  // ---------------- CRIANÇAS (Pai) ----------------
+  async getCriancasDoPai(paiId: string): Promise<Crianca[]> {
+    const { data, error } = await supabase
+      .from('criancas')
+      .select('*, escolas(nome, tipo), bairros(nome)')
+      .eq('pai_id', paiId)
+      .order('nome', { ascending: true });
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar seus filhos.'));
+    return (data ?? []) as unknown as Crianca[];
+  }
+
+  async createCrianca(payload: {
+    pai_id: string;
+    nome: string;
+    foto_url?: string | null;
+    escola_id?: string | null;
+    bairro_id?: string | null;
+    escola_nome?: string | null;
+    observacoes?: string | null;
+  }): Promise<Crianca> {
+    const basePayload: Record<string, unknown> = {
+      pai_id: payload.pai_id,
+      nome: payload.nome.trim(),
+      escola_id: payload.escola_id || null,
+      bairro_id: payload.bairro_id || null,
+    };
+
+    const fullPayload: Record<string, unknown> = { ...basePayload };
+    if (payload.foto_url?.trim()) fullPayload['foto_url'] = payload.foto_url.trim();
+    if (payload.observacoes?.trim()) fullPayload['observacoes'] = payload.observacoes.trim();
+
+    let res = await supabase
+      .from('criancas')
+      .insert(fullPayload)
+      .select('*, escolas(nome, tipo), bairros(nome)')
+      .single();
+
+    if (res.error && res.error.code === 'PGRST204') {
+      res = await supabase
+        .from('criancas')
+        .insert(basePayload)
+        .select('*, escolas(nome, tipo), bairros(nome)')
+        .single();
+    }
+
+    if (res.error) throw new Error(formatSupabaseError(res.error, 'Erro ao cadastrar criança.'));
+    return res.data as unknown as Crianca;
+  }
+
+  async updateCrianca(
+    id: string,
+    paiId: string,
+    payload: {
+      nome: string;
+      foto_url?: string | null;
+      escola_id?: string | null;
+      bairro_id?: string | null;
+      escola_nome?: string | null;
+    }
+  ): Promise<Crianca> {
+    const fullPayload: Record<string, unknown> = {
+      nome: payload.nome.trim(),
+      escola_id: payload.escola_id || null,
+      bairro_id: payload.bairro_id || null,
+    };
+    if (payload.foto_url !== undefined) fullPayload['foto_url'] = payload.foto_url?.trim() || null;
+
+    let res = await supabase
+      .from('criancas')
+      .update(fullPayload)
+      .eq('id', id)
+      .eq('pai_id', paiId)
+      .select('*, escolas(nome, tipo), bairros(nome)')
+      .single();
+
+    if (res.error && res.error.code === 'PGRST204') {
+      res = await supabase
+        .from('criancas')
+        .update({
+          nome: payload.nome.trim(),
+          escola_id: payload.escola_id || null,
+          bairro_id: payload.bairro_id || null,
+        })
+        .eq('id', id)
+        .eq('pai_id', paiId)
+        .select('*, escolas(nome, tipo), bairros(nome)')
+        .single();
+    }
+
+    if (res.error) throw new Error(formatSupabaseError(res.error, 'Erro ao atualizar criança.'));
+    return res.data as unknown as Crianca;
+  }
+
+  async deleteCrianca(id: string, paiId: string): Promise<void> {
+    const { error } = await supabase
+      .from('criancas')
+      .delete()
+      .eq('id', id)
+      .eq('pai_id', paiId);
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao excluir criança.'));
+  }
+
+  // ---------------- ENTRAR POR CONVITE & VÍNCULOS (Pai) ----------------
+  async buscarRotaPorCodigo(codigo: string): Promise<Rota | null> {
+    const cleanCode = codigo.trim().toUpperCase();
+    if (!cleanCode) return null;
+
+    const rpcRes = await supabase.rpc('buscar_rota_por_convite', { p_codigo: cleanCode });
+
+    if (!rpcRes.error) {
+      const raw = rpcRes.data as unknown;
+      const candidate = Array.isArray(raw) ? raw[0] : raw;
+      if (!candidate || typeof candidate !== 'object') {
+        return null;
+      }
+      const rota = candidate as Rota;
+      return this.normalizeRota(rota);
+    }
+
+    // Fall back to direct SELECT only if RPC has not been installed yet
+    if (rpcRes.error.code !== 'PGRST202' && rpcRes.error.code !== '42883') {
+      return null;
+    }
+
+    const { data, error } = await supabase
+      .from('rotas')
+      .select(
+        'id, nome, turno, codigo_convite, ativa, motorista_id, rota_escolas(ordem, escola_id, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, nome, ordem, lat, lng, bairro_id, bairros(nome))'
+      )
+      .eq('codigo_convite', cleanCode)
+      .order('ordem', { referencedTable: 'rota_escolas', ascending: true })
+      .maybeSingle();
+
+    if (error || !data) {
+      return null;
+    }
+
+    return this.normalizeRota(data as unknown as Rota);
+  }
+
+  async entrarPorConvite(params: {
+    codigo: string;
+    criancaId: string;
+    paradaId: string | null;
+  }): Promise<void> {
+    const { error } = await supabase.rpc('entrar_por_convite', {
+      p_codigo: params.codigo.trim().toUpperCase(),
+      p_crianca_id: params.criancaId,
+      p_parada_id: params.paradaId,
+    });
+
+    if (error) {
+      throw new Error(
+        formatSupabaseError(error, 'Código de convite inválido.')
+      );
+    }
+  }
+
+  async getVinculosDoPai(criancaIds: string[]): Promise<Vinculo[]> {
+    if (criancaIds.length === 0) return [];
+
+    const { data, error } = await supabase
+      .from('vinculos')
+      .select(
+        '*, criancas(id, pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)), rotas(id, motorista_id, nome, turno, codigo_convite, ativa, rota_escolas(ordem, escola_id, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)))'
+      )
+      .in('crianca_id', criancaIds);
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar vínculos dos filhos.'));
+    const vinculos = (data ?? []) as unknown as Vinculo[];
+    return vinculos.map((v) =>
+      v.rotas ? { ...v, rotas: this.normalizeRota(v.rotas) } : v
+    );
+  }
+
+  // ---------------- PRESENÇAS & HISTÓRICO ----------------
+  async getPresencasRotaPorData(rotaId: string, dataIso = getTodayIsoDate()): Promise<Presenca[]> {
+    const { data, error } = await supabase
+      .from('presencas')
+      .select('*, criancas(nome, foto_url)')
+      .eq('rota_id', rotaId)
+      .eq('data', dataIso);
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar presenças.'));
+    return (data ?? []) as Presenca[];
+  }
+
+  async getHistoricoPresencas(rotaId: string, dataIso?: string, criancaId?: string): Promise<Presenca[]> {
+    let query = supabase
+      .from('presencas')
+      .select('*, criancas(nome, foto_url)')
+      .eq('rota_id', rotaId)
+      .order('data', { ascending: false });
+
+    if (dataIso) query = query.eq('data', dataIso);
+    if (criancaId) query = query.eq('crianca_id', criancaId);
+
+    const { data, error } = await query.limit(100);
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar histórico de presença.'));
+    return (data ?? []) as Presenca[];
+  }
+
+  async getPresencasDoPaiHoje(criancaIds: string[], dataIso = getTodayIsoDate()): Promise<Presenca[]> {
+    if (criancaIds.length === 0) return [];
+
+    const { data, error } = await supabase
+      .from('presencas')
+      .select('*')
+      .in('crianca_id', criancaIds)
+      .eq('data', dataIso);
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar status de presença.'));
+    return (data ?? []) as Presenca[];
+  }
+
+  async upsertPresenca(params: {
+    crianca_id: string;
+    rota_id: string;
+    status: StatusPresenca;
+    data?: string;
+  }): Promise<Presenca> {
+    const dataIso = params.data ?? getTodayIsoDate();
+    const nowIso = new Date().toISOString();
+
+    const basePayload: Record<string, unknown> = {
+      crianca_id: params.crianca_id,
+      rota_id: params.rota_id,
+      data: dataIso,
+      status: params.status,
+    };
+
+    const withSpecificTimestamp: Record<string, unknown> = { ...basePayload };
+    if (params.status === 'embarcou') {
+      withSpecificTimestamp['embarcou_em'] = nowIso;
+    } else if (params.status === 'desembarcou') {
+      withSpecificTimestamp['desembarcou_em'] = nowIso;
+    } else if (params.status === 'chegou_escola') {
+      withSpecificTimestamp['chegou_escola_em'] = nowIso;
+    }
+
+    let res = await supabase
+      .from('presencas')
+      .upsert(withSpecificTimestamp, { onConflict: 'crianca_id,rota_id,data' })
+      .select()
+      .single();
+
+    if (res.error && res.error.code === 'PGRST204') {
+      // Fallback if specific timestamp column doesn't exist
+      res = await supabase
+        .from('presencas')
+        .upsert({ ...basePayload, atualizado_em: nowIso }, { onConflict: 'crianca_id,rota_id,data' })
+        .select()
+        .single();
+
+      if (res.error && res.error.code === 'PGRST204') {
+        res = await supabase
+          .from('presencas')
+          .upsert(basePayload, { onConflict: 'crianca_id,rota_id,data' })
+          .select()
+          .single();
+      }
+    }
+
+    if (res.error) throw new Error(formatSupabaseError(res.error, 'Erro ao registrar presença.'));
+    return res.data as Presenca;
+  }
+
+  async registrarChegadaNaEscola(rotaId: string, criancaIds: string[]): Promise<void> {
+    if (criancaIds.length === 0) return;
+    await Promise.all(
+      criancaIds.map((criancaId) =>
+        this.upsertPresenca({
+          crianca_id: criancaId,
+          rota_id: rotaId,
+          status: 'chegou_escola',
+        })
+      )
+    );
+  }
+
+  // ---------------- GPS / POSIÇÕES & REALTIME ----------------
+  async inserirPosicao(rotaId: string, lat: number, lng: number): Promise<void> {
+    const { error } = await supabase.from('posicoes').insert({
+      rota_id: rotaId,
+      lat,
+      lng,
+    });
+
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'Erro ao enviar localização GPS.'));
+    }
+  }
+
+  async getUltimaPosicao(rotaId: string): Promise<Posicao | null> {
+    const { data, error } = await supabase
+      .from('posicoes')
+      .select('*')
+      .eq('rota_id', rotaId)
+      .order('criado_em', { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao buscar última posição da van.'));
+    return (data as Posicao) ?? null;
+  }
+
+  subscribePosicoesRota(
+    rotaId: string,
+    handler: (novaPosicao: Posicao) => void
+  ): RealtimeChannel {
+    return supabase
+      .channel('rota-' + rotaId)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'posicoes',
+          filter: 'rota_id=eq.' + rotaId,
+        },
+        (payload) => {
+          if (payload.new) {
+            handler(payload.new as Posicao);
+          }
+        }
+      )
+      .subscribe();
+  }
+
+  subscribePresencas(
+    channelName: string,
+    handler: (presenca: Presenca) => void,
+    rotaId?: string
+  ): RealtimeChannel {
+    const config: {
+      event: '*';
+      schema: 'public';
+      table: 'presencas';
+      filter?: string;
+    } = {
+      event: '*',
+      schema: 'public',
+      table: 'presencas',
+    };
+    if (rotaId) {
+      config.filter = 'rota_id=eq.' + rotaId;
+    }
+
+    return supabase
+      .channel(channelName)
+      .on('postgres_changes', config, (payload) => {
+        if (payload.new && Object.keys(payload.new).length > 0) {
+          handler(payload.new as Presenca);
+        }
+      })
+      .subscribe();
+  }
+
+  subscribeRotas(
+    channelName: string,
+    handler: (rota: Rota) => void
+  ): RealtimeChannel {
+    return supabase
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'rotas',
+        },
+        (payload) => {
+          if (payload.new) {
+            handler(payload.new as Rota);
+          }
+        }
+      )
+      .subscribe();
+  }
+
+  removeChannel(channel: RealtimeChannel | null): void {
+    if (channel) {
+      void supabase.removeChannel(channel);
+    }
+  }
+}

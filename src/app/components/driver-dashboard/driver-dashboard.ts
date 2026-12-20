@@ -1,0 +1,1815 @@
+import {
+  ChangeDetectionStrategy,
+  Component,
+  OnDestroy,
+  OnInit,
+  PLATFORM_ID,
+  computed,
+  inject,
+  signal,
+} from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
+import { FormControl, FormGroup, ReactiveFormsModule, Validators } from '@angular/forms';
+import { MatIconModule } from '@angular/material/icon';
+import { RealtimeChannel } from '@supabase/supabase-js';
+import QRCode from 'qrcode';
+import { AuthService } from './../../auth.service';
+import { VanKidsService } from '../../vankids.service';
+import {
+  Escola,
+  Parada,
+  Posicao,
+  Presenca,
+  Rota,
+  StatusPresenca,
+  Vinculo,
+} from '../../models/vankids.models';
+import {
+  formatSupabaseError,
+  formatTimeShort,
+  formatTimeWithSeconds,
+  getInitials,
+  getTodayDisplayDate,
+  getTodayIsoDate,
+} from '../../utils/error-messages';
+import { MapComponent } from '../map/map';
+import { VanMascotComponent } from '../van-mascot/van-mascot';
+import { ConfettiComponent } from '../confetti/confetti';
+import { SeletorDeBairroComponent } from '../seletor-de-bairro/seletor-de-bairro';
+import { SeletorDeEscolasMultiploComponent } from '../seletor-de-escolas-multiplo/seletor-de-escolas-multiplo';
+
+type DriverTab = 'inicio' | 'rota' | 'criancas' | 'perfil';
+
+@Component({
+  selector: 'app-driver-dashboard',
+  changeDetection: ChangeDetectionStrategy.OnPush,
+  imports: [
+    ReactiveFormsModule,
+    MatIconModule,
+    MapComponent,
+    VanMascotComponent,
+    ConfettiComponent,
+    SeletorDeBairroComponent,
+    SeletorDeEscolasMultiploComponent,
+  ],
+  template: `
+    <app-confetti [active]="showConfetti()" />
+
+    <!-- Floating Confirmation Toast -->
+    @if (toastMsg(); as toast) {
+      <div class="fixed top-16 left-1/2 -translate-x-1/2 z-50 w-[92%] max-w-md bg-[#1E293B] dark:bg-slate-800 text-white px-4 py-3.5 rounded-2xl shadow-xl flex items-center justify-between gap-3 animate-view-enter">
+        <div class="flex items-center gap-2.5 text-sm font-semibold">
+          <mat-icon class="text-[20px] text-[#22C55E] shrink-0">check_circle</mat-icon>
+          <span>{{ toast }}</span>
+        </div>
+        <button type="button" (click)="toastMsg.set(null)" class="text-slate-300 hover:text-white p-1">
+          <mat-icon class="text-[18px]">close</mat-icon>
+        </button>
+      </div>
+    }
+
+    <div class="max-w-6xl mx-auto px-4 pt-5 pb-24 md:pb-10 space-y-6">
+      <!-- Error Banner -->
+      @if (errorMsg()) {
+        <div class="rounded-[24px] bg-[#FF6B6B]/12 border border-[#FF6B6B]/40 p-4 text-sm text-red-700 dark:text-red-300 flex items-center justify-between gap-3">
+          <div class="flex items-center gap-2.5">
+            <mat-icon class="text-[20px] shrink-0 text-[#FF6B6B]">error_outline</mat-icon>
+            <span>{{ errorMsg() }}</span>
+          </div>
+          <button
+            type="button"
+            (click)="errorMsg.set(null)"
+            class="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-2xl hover:bg-[#FF6B6B]/15"
+          >
+            <mat-icon class="text-[18px]">close</mat-icon>
+          </button>
+        </div>
+      }
+
+      <!-- Desktop 4-Tab Bar -->
+      <div class="hidden md:flex items-center justify-between gap-4 border-b border-amber-200/70 dark:border-slate-800 pb-3">
+        <div class="flex items-center gap-2 p-1.5 bg-white dark:bg-slate-900 rounded-2xl border border-amber-200/70 dark:border-slate-800 shadow-xs">
+          <button
+            type="button"
+            (click)="switchTab('inicio')"
+            class="btn-tactile min-h-[48px] px-4 rounded-xl text-sm font-bold flex items-center gap-2 whitespace-nowrap"
+            [class.bg-[#FFC83D]]="activeTab() === 'inicio'"
+            [class.text-[#1E293B]]="activeTab() === 'inicio'"
+            [class.text-slate-600]="activeTab() !== 'inicio'"
+            [class.dark:text-slate-300]="activeTab() !== 'inicio'"
+          >
+            <mat-icon class="text-[19px]">home</mat-icon>
+            <span>Início</span>
+          </button>
+          <button
+            type="button"
+            (click)="switchTab('rota')"
+            class="btn-tactile min-h-[48px] px-4 rounded-xl text-sm font-bold flex items-center gap-2 whitespace-nowrap"
+            [class.bg-[#FFC83D]]="activeTab() === 'rota'"
+            [class.text-[#1E293B]]="activeTab() === 'rota'"
+            [class.text-slate-600]="activeTab() !== 'rota'"
+            [class.dark:text-slate-300]="activeTab() !== 'rota'"
+          >
+            <mat-icon class="text-[19px]">route</mat-icon>
+            <span>Rota e Cadastros</span>
+          </button>
+          <button
+            type="button"
+            (click)="switchTab('criancas')"
+            class="btn-tactile min-h-[48px] px-4 rounded-xl text-sm font-bold flex items-center gap-2 whitespace-nowrap"
+            [class.bg-[#FFC83D]]="activeTab() === 'criancas'"
+            [class.text-[#1E293B]]="activeTab() === 'criancas'"
+            [class.text-slate-600]="activeTab() !== 'criancas'"
+            [class.dark:text-slate-300]="activeTab() !== 'criancas'"
+          >
+            <mat-icon class="text-[19px]">groups</mat-icon>
+            <span>Crianças ({{ pendingVinculos().length }})</span>
+          </button>
+          <button
+            type="button"
+            (click)="switchTab('perfil')"
+            class="btn-tactile min-h-[48px] px-4 rounded-xl text-sm font-bold flex items-center gap-2 whitespace-nowrap"
+            [class.bg-[#FFC83D]]="activeTab() === 'perfil'"
+            [class.text-[#1E293B]]="activeTab() === 'perfil'"
+            [class.text-slate-600]="activeTab() !== 'perfil'"
+            [class.dark:text-slate-300]="activeTab() !== 'perfil'"
+          >
+            <mat-icon class="text-[19px]">person</mat-icon>
+            <span>Perfil</span>
+          </button>
+        </div>
+
+        <span class="text-sm font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+          {{ todayDisplay }}
+        </span>
+      </div>
+
+      <!-- Loading Skeletons -->
+      @if (loadingData()) {
+        <div class="space-y-4 py-4">
+          <div class="flex flex-col items-center justify-center py-4 space-y-2">
+            <app-van-mascot sizeClass="w-24 h-16 mx-auto" />
+            <p class="text-sm font-semibold text-slate-500 dark:text-slate-400">Carregando rotas e chamada...</p>
+          </div>
+          <div class="h-40 rounded-[24px] bg-amber-100/70 dark:bg-slate-800 animate-pulse"></div>
+          <div class="grid grid-cols-3 gap-3">
+            <div class="h-24 rounded-[24px] bg-amber-100/70 dark:bg-slate-800 animate-pulse"></div>
+            <div class="h-24 rounded-[24px] bg-amber-100/70 dark:bg-slate-800 animate-pulse"></div>
+            <div class="h-24 rounded-[24px] bg-amber-100/70 dark:bg-slate-800 animate-pulse"></div>
+          </div>
+        </div>
+      } @else {
+        <!-- TAB 1: INÍCIO (BOTÃO INICIAR ROTA NO TOPO + CONTADORES + PROGRESSO + EMBARQUE) -->
+        @if (activeTab() === 'inicio') {
+          <section class="space-y-6 animate-view-enter">
+            <!-- Top Route Hero + Big Start Route CTA -->
+            <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-5 sm:p-6 space-y-5 shadow-sm">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div class="flex items-center gap-3.5 min-w-0">
+                  <div class="w-12 h-12 rounded-full bg-[#FFC83D] text-[#1E293B] font-display font-extrabold text-base flex items-center justify-center shrink-0">
+                    {{ getInitials(auth.perfil()?.nome) }}
+                  </div>
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold text-slate-500 dark:text-slate-400">
+                      Olá, {{ firstName() }} · {{ todayDisplay }}
+                    </div>
+                    <h1 class="font-display text-2xl font-extrabold text-[#1E293B] dark:text-slate-50 truncate">
+                      Painel da rota
+                    </h1>
+                  </div>
+                </div>
+
+                <div class="w-full sm:w-72">
+                  <label for="active-route-select" class="sr-only">Rota do dia</label>
+                  <select
+                    id="active-route-select"
+                    [formControl]="selectedRouteControl"
+                    (change)="onSelectRoute()"
+                    class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/70 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-[#1E293B] dark:text-slate-100 text-sm font-bold focus:outline-none focus:ring-2 focus:ring-[#FFC83D]"
+                  >
+                    <option value="">Selecione uma rota...</option>
+                    @for (r of rotas(); track r.id) {
+                      <option [value]="r.id">{{ r.nome }} ({{ formatTurno(r.turno) }})</option>
+                    }
+                  </select>
+                </div>
+              </div>
+
+              @if (selectedRoute(); as rota) {
+                <div class="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-4">
+                  <!-- Big Primary Action at Top -->
+                  @if (!rota.ativa) {
+                    <button
+                      type="button"
+                      (click)="toggleRotaAtiva(true)"
+                      [disabled]="togglingRota()"
+                      class="btn-tactile w-full min-h-[56px] rounded-2xl bg-[#FFC83D] hover:bg-amber-400 disabled:opacity-60 text-[#1E293B] font-display font-extrabold text-lg flex items-center justify-center gap-2.5 shadow-md shadow-amber-500/20"
+                    >
+                      <mat-icon class="text-[26px]">play_arrow</mat-icon>
+                      <span>Iniciar rota</span>
+                    </button>
+                  } @else {
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <button
+                        type="button"
+                        (click)="marcarChegadaNaEscola()"
+                        [disabled]="markingArrival()"
+                        class="btn-tactile min-h-[54px] px-5 rounded-2xl bg-[#22C55E] hover:bg-green-600 disabled:opacity-60 text-white font-display font-extrabold text-base flex items-center justify-center gap-2 shadow-md shadow-green-500/20"
+                      >
+                        <mat-icon class="text-[22px]">school</mat-icon>
+                        <span>Cheguei na escola</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        (click)="toggleRotaAtiva(false)"
+                        [disabled]="togglingRota()"
+                        class="btn-tactile min-h-[54px] px-5 rounded-2xl bg-[#FF6B6B] hover:bg-red-500 disabled:opacity-60 text-white font-display font-extrabold text-base flex items-center justify-center gap-2 shadow-md shadow-red-500/15"
+                      >
+                        <mat-icon class="text-[22px]">stop</mat-icon>
+                        <span>Finalizar rota</span>
+                      </button>
+                    </div>
+                  }
+
+                  <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                    <span>
+                      {{ formatRotaEscolasLabel(rota) }} · Código <strong class="font-mono text-[#1E293B] dark:text-slate-100">{{ rota.codigo_convite }}</strong>
+                    </span>
+                    @if (rota.ativa) {
+                      <span class="font-bold text-[#22C55E]">
+                        GPS ativo {{ lastGpsText() ? '· ' + lastGpsText() : '' }}
+                      </span>
+                    }
+                  </div>
+
+                  @if (gpsError()) {
+                    <div class="rounded-xl bg-[#FF6B6B]/15 p-3 text-xs font-semibold text-red-700 dark:text-red-300">
+                      {{ gpsError() }}
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+
+            @if (!selectedRoute()) {
+              <!-- Mascot Empty State -->
+              <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-8 sm:p-10 text-center space-y-4 shadow-sm">
+                <app-van-mascot sizeClass="w-32 h-24 mx-auto" />
+                <div class="space-y-1 max-w-md mx-auto">
+                  <h2 class="font-display text-xl font-extrabold text-[#1E293B] dark:text-slate-50">
+                    {{ rotas().length === 0 ? 'Cadastre sua primeira rota' : 'Selecione uma rota acima' }}
+                  </h2>
+                  <p class="text-sm text-slate-500 dark:text-slate-400">
+                    {{ rotas().length === 0
+                      ? 'Cadastre uma rota com as escolas atendidas e as paradas para começar a chamada.'
+                      : 'Escolha a rota do turno para iniciar o embarque das crianças.' }}
+                  </p>
+                </div>
+                @if (rotas().length === 0) {
+                  <button
+                    type="button"
+                    (click)="switchTab('rota')"
+                    class="btn-tactile min-h-[50px] px-6 rounded-2xl bg-[#FFC83D] hover:bg-amber-400 text-[#1E293B] font-extrabold text-sm inline-flex items-center gap-2 shadow-sm"
+                  >
+                    <mat-icon class="text-[20px]">add_road</mat-icon>
+                    <span>Cadastrar primeira rota</span>
+                  </button>
+                }
+              </div>
+            } @else {
+              <!-- Colorful Stat Cards + Progress Bar -->
+              <div class="space-y-3">
+                <div class="grid grid-cols-3 gap-3">
+                  <div class="rounded-[24px] bg-[#3B82F6]/12 dark:bg-blue-500/15 border border-[#3B82F6]/25 p-4 text-center">
+                    <div class="text-xs font-bold text-[#3B82F6] dark:text-blue-300">Previstos</div>
+                    <div class="font-display text-2xl sm:text-3xl font-extrabold text-[#1E293B] dark:text-slate-50 tabular-nums mt-1">
+                      {{ previstosCount() }}
+                    </div>
+                  </div>
+                  <div class="rounded-[24px] bg-[#22C55E]/14 dark:bg-emerald-500/15 border border-[#22C55E]/30 p-4 text-center">
+                    <div class="text-xs font-bold text-[#22C55E] dark:text-emerald-300">Embarcados</div>
+                    <div class="font-display text-2xl sm:text-3xl font-extrabold text-[#1E293B] dark:text-slate-50 tabular-nums mt-1">
+                      {{ embarcadosCount() }}
+                    </div>
+                  </div>
+                  <div class="rounded-[24px] bg-[#FF6B6B]/14 dark:bg-red-500/15 border border-[#FF6B6B]/30 p-4 text-center">
+                    <div class="text-xs font-bold text-[#FF6B6B] dark:text-red-300">Faltas</div>
+                    <div class="font-display text-2xl sm:text-3xl font-extrabold text-[#1E293B] dark:text-slate-50 tabular-nums mt-1">
+                      {{ faltasCount() }}
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Route Progress Bar -->
+                <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-4 space-y-2 shadow-xs">
+                  <div class="flex items-center justify-between text-xs font-bold">
+                    <span class="text-slate-600 dark:text-slate-300">Progresso da rota</span>
+                    <span class="text-[#22C55E] tabular-nums">{{ routeProgressPercent() }}%</span>
+                  </div>
+                  <div class="w-full h-3 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                    <div
+                      class="h-full rounded-full bg-[#22C55E] transition-all duration-300"
+                      [style.width.%]="routeProgressPercent()"
+                    ></div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Boarding List -->
+              <div class="space-y-3">
+                <h2 class="font-display text-xl font-extrabold text-[#1E293B] dark:text-slate-50">
+                  Crianças na rota
+                </h2>
+
+                @if (approvedVinculosOrdered().length === 0) {
+                  <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-8 text-center space-y-3 shadow-sm">
+                    <app-van-mascot sizeClass="w-28 h-20 mx-auto" />
+                    <h3 class="font-display font-bold text-lg text-[#1E293B] dark:text-slate-100">
+                      Nenhuma criança aprovada ainda
+                    </h3>
+                    <p class="text-sm text-slate-500 dark:text-slate-400 max-w-md mx-auto">
+                      Compartilhe o código <strong class="font-mono text-[#1E293B] dark:text-slate-100">{{ selectedRoute()?.codigo_convite }}</strong> com os pais e aprove na aba Crianças.
+                    </p>
+                  </div>
+                } @else {
+                  <div class="space-y-5">
+                    @for (group of groupedBoardingSections(); track group.key) {
+                      <div class="space-y-2.5">
+                        <div class="flex items-center justify-between gap-2 px-1">
+                          <div class="flex items-center gap-2 min-w-0">
+                            <mat-icon class="text-[18px] text-[#3B82F6] shrink-0">school</mat-icon>
+                            <h3 class="font-display text-base font-extrabold text-[#1E293B] dark:text-slate-100 truncate">
+                              {{ group.nome }}
+                            </h3>
+                          </div>
+                          <span class="text-xs font-bold text-slate-500 dark:text-slate-400 tabular-nums shrink-0">
+                            {{ group.ativos.length + group.faltas.length }} {{ (group.ativos.length + group.faltas.length) === 1 ? 'aluno' : 'alunos' }}
+                          </span>
+                        </div>
+
+                        <div class="space-y-2.5">
+                          @for (v of group.ativos; track v.id) {
+                            @let status = getStatusForChild(v.crianca_id);
+
+                            <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
+                              <div class="flex items-center gap-3.5 min-w-0">
+                                @if (v.criancas?.foto_url || v.criancas?.foto) {
+                                  <img
+                                    [src]="v.criancas?.foto_url || v.criancas?.foto"
+                                    [alt]="v.criancas?.nome || 'Criança'"
+                                    class="w-13 h-13 rounded-full object-cover border-2 border-[#FFC83D] shrink-0"
+                                    referrerpolicy="no-referrer"
+                                  />
+                                } @else {
+                                  <div class="w-13 h-13 rounded-full bg-[#FFC83D] text-[#1E293B] font-display font-extrabold text-base flex items-center justify-center shrink-0">
+                                    {{ getInitials(v.criancas?.nome) }}
+                                  </div>
+                                }
+
+                                <div class="min-w-0">
+                                  <div class="font-display font-bold text-base text-[#1E293B] dark:text-slate-50 truncate">
+                                    {{ v.criancas?.nome || 'Criança' }}
+                                  </div>
+                                  <div class="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                    {{ v.paradas ? v.paradas.ordem + '. ' + v.paradas.nome : 'Parada não definida' }}
+                                    @if (v.paradas?.bairros?.nome) {
+                                      <span> · {{ v.paradas?.bairros?.nome }}</span>
+                                    }
+                                  </div>
+                                  @if (v.criancas?.bairros?.nome) {
+                                    <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                      Bairro de casa: {{ v.criancas?.bairros?.nome }}
+                                    </div>
+                                  }
+                                </div>
+                              </div>
+
+                              <!-- Big Boarding / Disembarking Buttons that change color -->
+                              <div class="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  (click)="registrarPresenca(v.crianca_id, 'embarcou')"
+                                  [disabled]="updatingChildId() === v.crianca_id"
+                                  class="btn-tactile min-h-[48px] px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-1.5 whitespace-nowrap"
+                                  [class.bg-[#22C55E]]="status === 'embarcou'"
+                                  [class.text-white]="status === 'embarcou'"
+                                  [class.bg-[#FFC83D]]="status === 'vai'"
+                                  [class.text-[#1E293B]]="status === 'vai'"
+                                  [class.bg-slate-100]="status !== 'embarcou' && status !== 'vai'"
+                                  [class.dark:bg-slate-800]="status !== 'embarcou' && status !== 'vai'"
+                                  [class.text-slate-600]="status !== 'embarcou' && status !== 'vai'"
+                                >
+                                  <mat-icon class="text-[18px]">login</mat-icon>
+                                  <span>{{ status === 'embarcou' ? 'Embarcado' : 'Embarcou' }}</span>
+                                </button>
+
+                                <button
+                                  type="button"
+                                  (click)="registrarPresenca(v.crianca_id, 'desembarcou')"
+                                  [disabled]="updatingChildId() === v.crianca_id"
+                                  class="btn-tactile min-h-[48px] px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-1.5 whitespace-nowrap"
+                                  [class.bg-[#3B82F6]]="status === 'desembarcou' || status === 'chegou_escola'"
+                                  [class.text-white]="status === 'desembarcou' || status === 'chegou_escola'"
+                                  [class.bg-slate-100]="status !== 'desembarcou' && status !== 'chegou_escola'"
+                                  [class.dark:bg-slate-800]="status !== 'desembarcou' && status !== 'chegou_escola'"
+                                  [class.text-slate-700]="status !== 'desembarcou' && status !== 'chegou_escola'"
+                                  [class.dark:text-slate-200]="status !== 'desembarcou' && status !== 'chegou_escola'"
+                                >
+                                  <mat-icon class="text-[18px]">logout</mat-icon>
+                                  <span>Desembarcou</span>
+                                </button>
+                              </div>
+                            </div>
+                          }
+
+                          @for (v of group.faltas; track v.id) {
+                            <div class="bg-white/70 dark:bg-slate-900/50 rounded-[24px] border border-[#FF6B6B]/30 p-4 flex items-center justify-between gap-3 opacity-80">
+                              <div class="flex items-center gap-3 min-w-0">
+                                <div class="w-11 h-11 rounded-full bg-slate-200 dark:bg-slate-800 text-slate-500 font-bold text-xs flex items-center justify-center shrink-0">
+                                  {{ getInitials(v.criancas?.nome) }}
+                                </div>
+                                <div class="min-w-0">
+                                  <div class="font-bold text-sm text-slate-600 dark:text-slate-300 line-through truncate">
+                                    {{ v.criancas?.nome || 'Criança' }}
+                                  </div>
+                                  <div class="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                    {{ v.paradas?.nome || 'Sem parada' }}
+                                    @if (v.paradas?.bairros?.nome) {
+                                      <span> · {{ v.paradas?.bairros?.nome }}</span>
+                                    }
+                                  </div>
+                                  @if (v.criancas?.bairros?.nome) {
+                                    <div class="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                                      Bairro de casa: {{ v.criancas?.bairros?.nome }}
+                                    </div>
+                                  }
+                                </div>
+                              </div>
+
+                              <span class="px-3 py-1.5 rounded-xl bg-[#FF6B6B] text-white text-xs font-extrabold whitespace-nowrap">
+                                Faltou
+                              </span>
+                            </div>
+                          }
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+            }
+          </section>
+        }
+
+        <!-- TAB 2: ROTA (MAPA DO MOTORISTA + ESCOLAS, ROTAS, PARADAS CRUD & QR CODE) -->
+        @if (activeTab() === 'rota') {
+          <section class="space-y-6 animate-view-enter">
+            @if (selectedRoute(); as rota) {
+              <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-5 space-y-4 shadow-sm">
+                <div class="flex items-center justify-between gap-3">
+                  <div>
+                    <h2 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50">
+                      Mapa da rota ativa
+                    </h2>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">{{ rota.nome }}</p>
+                  </div>
+                  <button
+                    type="button"
+                    (click)="openQrModal(rota)"
+                    class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#FFC83D] text-[#1E293B] font-bold text-xs flex items-center gap-1.5"
+                  >
+                    <mat-icon class="text-[18px]">qr_code_2</mat-icon>
+                    <span>QR Code</span>
+                  </button>
+                </div>
+
+                <app-map
+                  [vanPosition]="driverCurrentPos()"
+                  [allStops]="rota.paradas ?? []"
+                  [school]="getPrimaryRotaSchool(rota)"
+                />
+              </div>
+            }
+
+            <div class="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+              <!-- ROTAS CRUD (with multi-school ordered selection) -->
+              <div class="lg:col-span-2 bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-6 space-y-5 shadow-sm">
+                <div class="flex items-center justify-between">
+                  <h2 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50">
+                    Rotas e códigos
+                  </h2>
+                  @if (editingRotaId()) {
+                    <button type="button" (click)="cancelEditRota()" class="text-xs font-bold text-[#3B82F6] hover:underline">
+                      Cancelar
+                    </button>
+                  }
+                </div>
+
+                <form [formGroup]="rotaForm" (ngSubmit)="saveRota()" class="space-y-4">
+                  <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label for="rota-nome" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Nome da rota</label>
+                      <input id="rota-nome" type="text" formControlName="nome" placeholder="Ex.: Rota Centro" class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100" />
+                    </div>
+                    <div>
+                      <label for="rota-turno" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Turno</label>
+                      <select id="rota-turno" formControlName="turno" class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100">
+                        <option value="manha">Manhã</option>
+                        <option value="tarde">Tarde</option>
+                        <option value="noite">Noite</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  @if (loadingEditRotaEscolas()) {
+                    <div class="h-36 rounded-2xl bg-amber-100/60 dark:bg-slate-800 animate-pulse"></div>
+                  } @else {
+                    <app-seletor-de-escolas-multiplo
+                      inputId="rota-escolas-search"
+                      label="Escolas atendidas (selecione pelo menos 1)"
+                      [selectedIds]="selectedRotaEscolaIds()"
+                      (selectedIdsChange)="selectedRotaEscolaIds.set($event)"
+                    />
+                  }
+
+                  <button type="submit" [disabled]="savingRota()" class="btn-tactile w-full min-h-[48px] rounded-2xl bg-[#3B82F6] hover:bg-blue-600 disabled:opacity-60 text-white font-extrabold text-sm flex items-center justify-center gap-2">
+                    <mat-icon class="text-[19px]">{{ editingRotaId() ? 'save' : 'add_road' }}</mat-icon>
+                    <span>{{ editingRotaId() ? 'Salvar rota' : 'Criar rota e gerar código' }}</span>
+                  </button>
+                </form>
+
+                @if (rotas().length === 0) {
+                  <p class="text-sm text-slate-500 dark:text-slate-400 text-center py-4">Nenhuma rota cadastrada.</p>
+                } @else {
+                  <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    @for (r of rotas(); track r.id) {
+                      @let escolasDaRota = getRotaEscolasOrdered(r);
+                      <div class="rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800/50 border border-amber-200/60 dark:border-slate-800 p-4 space-y-2.5">
+                        <div class="flex items-start justify-between gap-2">
+                          <div class="min-w-0 space-y-1.5">
+                            <div class="font-bold text-sm text-[#1E293B] dark:text-slate-100 truncate">{{ r.nome }} · {{ formatTurno(r.turno) }}</div>
+                            @if (escolasDaRota.length === 0) {
+                              <div class="text-xs text-slate-500 dark:text-slate-400">Nenhuma escola vinculada</div>
+                            } @else {
+                              <div class="flex flex-wrap gap-1.5">
+                                @for (esc of escolasDaRota; track esc.id; let idx = $index) {
+                                  <span
+                                    class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold"
+                                    [class]="getTipoBadgeClass(esc.tipo)"
+                                  >
+                                    <span class="tabular-nums opacity-75">{{ idx + 1 }}.</span>
+                                    <span>{{ esc.nome }}</span>
+                                  </span>
+                                }
+                              </div>
+                            }
+                          </div>
+                          <div class="flex items-center gap-1 shrink-0">
+                            <button type="button" (click)="openQrModal(r)" class="btn-tactile min-h-[48px] px-3 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 text-xs font-bold flex items-center gap-1">
+                              <mat-icon class="text-[16px]">qr_code_2</mat-icon>
+                              <span>QR</span>
+                            </button>
+                            <button type="button" (click)="startEditRota(r)" class="btn-tactile min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl text-slate-500">
+                              <mat-icon class="text-[18px]">edit</mat-icon>
+                            </button>
+                            <button type="button" (click)="removeRota(r.id)" class="btn-tactile min-h-[48px] min-w-[48px] flex items-center justify-center rounded-xl text-[#FF6B6B]">
+                              <mat-icon class="text-[18px]">delete</mat-icon>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div class="flex items-center justify-between text-xs pt-2 border-t border-amber-200/50 dark:border-slate-700">
+                          <span>Código: <strong class="font-mono text-sm">{{ r.codigo_convite }}</strong></span>
+                          <button type="button" (click)="copyCode(r.codigo_convite)" class="font-bold text-[#3B82F6] hover:underline flex items-center gap-1">
+                            <mat-icon class="text-[15px]">content_copy</mat-icon>
+                            <span>Copiar</span>
+                          </button>
+                        </div>
+                      </div>
+                    }
+                  </div>
+                }
+              </div>
+
+              <!-- PARADAS CRUD -->
+              <div class="lg:col-span-2 bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-6 space-y-5 shadow-sm">
+                <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h2 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50">Pontos de parada</h2>
+                    <p class="text-xs text-slate-500 dark:text-slate-400">Defina a ordem e as coordenadas opcionais para aviso de 500 m.</p>
+                  </div>
+                  <div class="w-full sm:w-64">
+                    <label for="paradas-rota-select" class="sr-only">Rota das paradas</label>
+                    <select id="paradas-rota-select" [formControl]="paradaRotaFilterControl" (change)="onSelectParadaRota()" class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm font-bold text-[#1E293B] dark:text-slate-100">
+                      <option value="">Escolha a rota...</option>
+                      @for (r of rotas(); track r.id) {
+                        <option [value]="r.id">{{ r.nome }}</option>
+                      }
+                    </select>
+                  </div>
+                </div>
+
+                @if (paradaRotaFilterControl.value) {
+                  <form [formGroup]="paradaForm" (ngSubmit)="saveParada()" class="grid grid-cols-1 sm:grid-cols-12 gap-3 items-start">
+                    <div class="sm:col-span-5">
+                      <label for="parada-nome" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Nome da parada</label>
+                      <input id="parada-nome" type="text" formControlName="nome" placeholder="Ex.: Praça da Matriz" class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100" />
+                    </div>
+                    <div class="sm:col-span-5">
+                      <app-seletor-de-bairro
+                        inputId="parada-bairro"
+                        label="Bairro (opcional)"
+                        placeholder="Buscar bairro em Caieiras..."
+                        [value]="paradaForm.controls.bairro_id.value"
+                        [displayFallback]="editingParadaBairroNome()"
+                        (valueChange)="onParadaBairroChange($event)"
+                      />
+                    </div>
+                    <div class="sm:col-span-2">
+                      <label for="parada-ordem" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Ordem</label>
+                      <input id="parada-ordem" type="number" min="1" formControlName="ordem" class="w-full min-h-[48px] px-3 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm tabular-nums text-[#1E293B] dark:text-slate-100" />
+                    </div>
+                    <div class="sm:col-span-5">
+                      <label for="parada-lat" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Latitude (opcional)</label>
+                      <input id="parada-lat" type="number" step="any" formControlName="lat" placeholder="-23.36" class="w-full min-h-[48px] px-3.5 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm tabular-nums text-[#1E293B] dark:text-slate-100" />
+                    </div>
+                    <div class="sm:col-span-5">
+                      <label for="parada-lng" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">Longitude (opcional)</label>
+                      <input id="parada-lng" type="number" step="any" formControlName="lng" placeholder="-46.74" class="w-full min-h-[48px] px-3.5 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm tabular-nums text-[#1E293B] dark:text-slate-100" />
+                    </div>
+                    <div class="sm:col-span-2 sm:pt-5">
+                      <button type="button" (click)="captureCurrentLocationForStop()" class="btn-tactile min-h-[48px] w-full flex items-center justify-center gap-1 rounded-2xl bg-blue-50 dark:bg-slate-800 text-[#3B82F6] text-xs font-bold" title="Usar GPS atual">
+                        <mat-icon class="text-[20px]">my_location</mat-icon>
+                        <span class="hidden sm:inline">GPS</span>
+                      </button>
+                    </div>
+
+                    <div class="sm:col-span-12 flex items-center justify-end gap-2">
+                      @if (editingParadaId()) {
+                        <button type="button" (click)="cancelEditParada()" class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 text-sm font-bold">Cancelar</button>
+                      }
+                      <button type="submit" [disabled]="savingParada()" class="btn-tactile min-h-[48px] px-5 rounded-2xl bg-[#FFC83D] hover:bg-amber-400 text-[#1E293B] font-extrabold text-sm flex items-center gap-2">
+                        <mat-icon class="text-[19px]">{{ editingParadaId() ? 'save' : 'add_location_alt' }}</mat-icon>
+                        <span>{{ editingParadaId() ? 'Salvar parada' : 'Adicionar parada' }}</span>
+                      </button>
+                    </div>
+                  </form>
+
+                  @if (paradasDaRotaSelecionada().length === 0) {
+                    <p class="text-sm text-slate-500 dark:text-slate-400 text-center py-4">Nenhuma parada cadastrada para esta rota.</p>
+                  } @else {
+                    <div class="divide-y divide-slate-100 dark:divide-slate-800">
+                      @for (p of paradasDaRotaSelecionada(); track p.id) {
+                        <div class="py-3 flex items-center justify-between gap-3">
+                          <div class="flex items-center gap-3 min-w-0">
+                            <span class="w-8 h-8 rounded-full bg-[#FFC83D] text-[#1E293B] font-extrabold text-xs flex items-center justify-center tabular-nums shrink-0">{{ p.ordem }}</span>
+                            <div class="min-w-0">
+                              <div class="font-bold text-sm text-[#1E293B] dark:text-slate-100 truncate">{{ p.nome }}</div>
+                              @if (p.bairros?.nome) {
+                                <div class="text-xs text-slate-500 dark:text-slate-400 truncate">Bairro: {{ p.bairros?.nome }}</div>
+                              }
+                              @if (p.lat !== null && p.lat !== undefined && p.lng !== null && p.lng !== undefined) {
+                                <div class="text-xs text-slate-500 dark:text-slate-400 tabular-nums">GPS: {{ p.lat.toFixed(5) }}, {{ p.lng.toFixed(5) }}</div>
+                              }
+                            </div>
+                          </div>
+                          <div class="flex items-center gap-1 shrink-0">
+                            <button type="button" (click)="startEditParada(p)" class="btn-tactile min-h-[48px] min-w-[48px] flex items-center justify-center rounded-2xl text-slate-500">
+                              <mat-icon class="text-[18px]">edit</mat-icon>
+                            </button>
+                            <button type="button" (click)="removeParada(p.id)" class="btn-tactile min-h-[48px] min-w-[48px] flex items-center justify-center rounded-2xl text-[#FF6B6B]">
+                              <mat-icon class="text-[18px]">delete</mat-icon>
+                            </button>
+                          </div>
+                        </div>
+                      }
+                    </div>
+                  }
+                }
+              </div>
+            </div>
+          </section>
+        }
+
+        <!-- TAB 3: CRIANÇAS (VÍNCULOS PENDENTES + HISTÓRICO) -->
+        @if (activeTab() === 'criancas') {
+          <section class="space-y-6 animate-view-enter">
+            <div class="space-y-4">
+              <h2 class="font-display text-xl font-extrabold text-[#1E293B] dark:text-slate-50">
+                Solicitações de vínculo
+              </h2>
+
+              @if (pendingVinculos().length === 0) {
+                <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-8 text-center space-y-3 shadow-sm">
+                  <app-van-mascot sizeClass="w-28 h-20 mx-auto" />
+                  <p class="font-display font-bold text-base text-[#1E293B] dark:text-slate-100">
+                    Nenhuma solicitação pendente
+                  </p>
+                  <p class="text-sm text-slate-500 dark:text-slate-400">
+                    Novos pedidos de pais usando o código da rota aparecem aqui.
+                  </p>
+                </div>
+              } @else {
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  @for (v of pendingVinculos(); track v.id) {
+                    <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-5 space-y-4 shadow-sm">
+                      <div class="flex items-center gap-3.5">
+                        <div class="w-12 h-12 rounded-full bg-[#FFC83D] text-[#1E293B] font-extrabold text-sm flex items-center justify-center shrink-0">
+                          {{ getInitials(v.criancas?.nome) }}
+                        </div>
+                        <div class="min-w-0">
+                          <h3 class="font-display font-bold text-base text-[#1E293B] dark:text-slate-50 truncate">{{ v.criancas?.nome }}</h3>
+                          <p class="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            {{ v.rotas?.nome }} · {{ v.paradas?.nome || 'Parada a definir' }}
+                            @if (v.paradas?.bairros?.nome) {
+                              <span> ({{ v.paradas?.bairros?.nome }})</span>
+                            }
+                          </p>
+                          @if (v.criancas?.escolas?.nome || v.criancas?.bairros?.nome) {
+                            <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                              @if (v.criancas?.escolas?.nome) {
+                                <span>{{ v.criancas?.escolas?.nome }}</span>
+                              }
+                              @if (v.criancas?.escolas?.nome && v.criancas?.bairros?.nome) {
+                                <span> · </span>
+                              }
+                              @if (v.criancas?.bairros?.nome) {
+                                <span>Bairro: {{ v.criancas?.bairros?.nome }}</span>
+                              }
+                            </p>
+                          }
+                        </div>
+                      </div>
+
+                      <div class="grid grid-cols-2 gap-2.5">
+                        <button type="button" (click)="responderVinculo(v.id, 'aprovado')" class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#22C55E] hover:bg-green-600 text-white font-bold text-sm flex items-center justify-center gap-1.5">
+                          <mat-icon class="text-[18px]">check</mat-icon>
+                          <span>Aprovar</span>
+                        </button>
+                        <button type="button" (click)="responderVinculo(v.id, 'recusado')" class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#FF6B6B]/15 hover:bg-[#FF6B6B]/25 text-red-700 dark:text-red-300 font-bold text-sm flex items-center justify-center gap-1.5">
+                          <mat-icon class="text-[18px]">close</mat-icon>
+                          <span>Recusar</span>
+                        </button>
+                      </div>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+
+            <!-- Attendance History -->
+            <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-6 space-y-5 shadow-sm">
+              <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                <div>
+                  <h3 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50">Histórico de presença</h3>
+                  <p class="text-xs text-slate-500 dark:text-slate-400">Consulte por rota, data ou nome da criança.</p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                  <label for="hist-rota" class="sr-only">Rota</label>
+                  <select id="hist-rota" [formControl]="historyRotaControl" (change)="loadHistorico()" class="min-h-[48px] px-3 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm">
+                    <option value="">Rota</option>
+                    @for (r of rotas(); track r.id) {
+                      <option [value]="r.id">{{ r.nome }}</option>
+                    }
+                  </select>
+                  <label for="hist-data" class="sr-only">Data</label>
+                  <input id="hist-data" type="date" [formControl]="historyDateControl" (change)="loadHistorico()" class="min-h-[48px] px-3 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm tabular-nums" />
+                  <label for="hist-crianca" class="sr-only">Buscar criança</label>
+                  <input id="hist-crianca" type="text" [formControl]="historySearchControl" placeholder="Buscar nome..." class="min-h-[48px] px-3 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm" />
+                </div>
+              </div>
+
+              @if (loadingHistory()) {
+                <div class="space-y-2.5">
+                  <div class="h-14 rounded-2xl bg-amber-100/60 dark:bg-slate-800 animate-pulse"></div>
+                  <div class="h-14 rounded-2xl bg-amber-100/60 dark:bg-slate-800 animate-pulse"></div>
+                </div>
+              } @else if (filteredHistorico().length === 0) {
+                <p class="text-sm text-slate-500 dark:text-slate-400 py-6 text-center">Nenhum registro encontrado.</p>
+              } @else {
+                <div class="divide-y divide-slate-100 dark:divide-slate-800">
+                  @for (h of filteredHistorico(); track h.id || (h.crianca_id + h.data)) {
+                    <div class="py-3.5 flex items-center justify-between gap-4 text-sm">
+                      <div class="min-w-0">
+                        <div class="font-bold text-[#1E293B] dark:text-slate-100 truncate">{{ h.criancas?.nome || 'Criança' }}</div>
+                        <div class="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                          {{ formatIsoDate(h.data) }}
+                          @if (h.embarcou_em) { · Embarque {{ formatTime(h.embarcou_em) }} }
+                          @if (h.desembarcou_em) { · Desembarque {{ formatTime(h.desembarcou_em) }} }
+                        </div>
+                      </div>
+                      <span
+                        class="text-xs font-extrabold whitespace-nowrap"
+                        [class.text-[#22C55E]]="h.status === 'embarcou' || h.status === 'chegou_escola'"
+                        [class.text-[#3B82F6]]="h.status === 'desembarcou'"
+                        [class.text-[#FF6B6B]]="h.status === 'faltou'"
+                        [class.text-slate-500]="h.status === 'vai'"
+                      >
+                        {{ formatStatusLabel(h.status) }}
+                      </span>
+                    </div>
+                  }
+                </div>
+              }
+            </div>
+          </section>
+        }
+
+        <!-- TAB 4: PERFIL -->
+        @if (activeTab() === 'perfil') {
+          <section class="max-w-xl mx-auto space-y-5 animate-view-enter">
+            <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-6 space-y-6 shadow-sm">
+              <div class="flex items-center gap-4">
+                <div class="w-16 h-16 rounded-full bg-[#FFC83D] text-[#1E293B] font-display font-extrabold text-xl flex items-center justify-center shrink-0">
+                  {{ getInitials(auth.perfil()?.nome) }}
+                </div>
+                <div class="min-w-0">
+                  <h2 class="font-display text-xl font-extrabold text-[#1E293B] dark:text-slate-50 truncate">
+                    {{ auth.perfil()?.nome }}
+                  </h2>
+                  <p class="text-sm text-slate-500 dark:text-slate-400 truncate">{{ auth.authUser()?.email }}</p>
+                  <span class="text-xs font-bold text-[#3B82F6]">Motorista escolar</span>
+                </div>
+              </div>
+
+              <div class="divide-y divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
+                <div class="py-4 flex items-center justify-between gap-4">
+                  <div>
+                    <div class="font-bold text-sm text-[#1E293B] dark:text-slate-100">Aparência</div>
+                    <div class="text-xs text-slate-500 dark:text-slate-400">
+                      {{ auth.darkMode() ? 'Modo escuro ativado' : 'Modo claro ativado' }}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    (click)="auth.toggleDarkMode()"
+                    class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-amber-50 dark:bg-slate-800 text-[#1E293B] dark:text-slate-100 font-bold text-sm flex items-center gap-2"
+                  >
+                    <mat-icon class="text-[19px]">{{ auth.darkMode() ? 'light_mode' : 'dark_mode' }}</mat-icon>
+                    <span>{{ auth.darkMode() ? 'Claro' : 'Escuro' }}</span>
+                  </button>
+                </div>
+
+                <div class="py-4 space-y-1">
+                  <div class="font-bold text-sm text-[#1E293B] dark:text-slate-100">Transmissão GPS</div>
+                  <p class="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                    Ao iniciar uma rota, sua localização é enviada automaticamente a cada 5 segundos e a tela permanece ativa para facilitar a condução.
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                (click)="auth.signOut()"
+                class="btn-tactile w-full min-h-[50px] rounded-2xl bg-[#FF6B6B]/15 hover:bg-[#FF6B6B]/25 text-red-700 dark:text-red-300 font-extrabold text-sm flex items-center justify-center gap-2"
+              >
+                <mat-icon class="text-[20px]">logout</mat-icon>
+                <span>Sair da conta</span>
+              </button>
+            </div>
+          </section>
+        }
+      }
+
+      <!-- QR Code Modal -->
+      @if (qrModalRota(); as qrRota) {
+        <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 max-w-sm w-full p-6 space-y-5 text-center shadow-xl animate-view-enter">
+            <div class="flex items-center justify-between">
+              <h3 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50">Convite da rota</h3>
+              <button type="button" (click)="qrModalRota.set(null)" class="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-2xl text-slate-500">
+                <mat-icon>close</mat-icon>
+              </button>
+            </div>
+
+            <div>
+              <div class="font-bold text-[#1E293B] dark:text-slate-100">{{ qrRota.nome }}</div>
+              <div class="text-xs text-slate-500 dark:text-slate-400">{{ formatRotaEscolasLabel(qrRota) }}</div>
+            </div>
+
+            @if (qrCodeDataUrl()) {
+              <div class="inline-block p-3 bg-white rounded-2xl border border-slate-200">
+                <img [src]="qrCodeDataUrl()" [alt]="'QR Code ' + qrRota.codigo_convite" class="w-48 h-48 mx-auto" referrerpolicy="no-referrer" />
+              </div>
+            }
+
+            <div class="bg-[#FFFBEB] dark:bg-slate-800 rounded-2xl p-3 flex items-center justify-between">
+              <span class="font-mono font-extrabold text-xl tracking-widest text-[#1E293B] dark:text-slate-50 pl-2">
+                {{ qrRota.codigo_convite }}
+              </span>
+              <button type="button" (click)="copyCode(qrRota.codigo_convite)" class="btn-tactile min-h-[48px] px-4 rounded-xl bg-[#FFC83D] text-[#1E293B] font-extrabold text-xs flex items-center gap-1.5">
+                <mat-icon class="text-[16px]">content_copy</mat-icon>
+                <span>Copiar</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- Mobile 4-Tab Bottom Navigation Bar -->
+      <nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-amber-200/70 dark:border-slate-800 grid grid-cols-4">
+        <button
+          type="button"
+          (click)="switchTab('inicio')"
+          class="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold"
+          [class.text-[#1E293B]]="activeTab() === 'inicio'"
+          [class.dark:text-[#FFC83D]]="activeTab() === 'inicio'"
+          [class.text-slate-400]="activeTab() !== 'inicio'"
+        >
+          <mat-icon class="text-[22px]" [class.text-[#FFC83D]]="activeTab() === 'inicio'">home</mat-icon>
+          <span>Início</span>
+        </button>
+        <button
+          type="button"
+          (click)="switchTab('rota')"
+          class="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold"
+          [class.text-[#1E293B]]="activeTab() === 'rota'"
+          [class.dark:text-[#FFC83D]]="activeTab() === 'rota'"
+          [class.text-slate-400]="activeTab() !== 'rota'"
+        >
+          <mat-icon class="text-[22px]" [class.text-[#3B82F6]]="activeTab() === 'rota'">route</mat-icon>
+          <span>Rota</span>
+        </button>
+        <button
+          type="button"
+          (click)="switchTab('criancas')"
+          class="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold"
+          [class.text-[#1E293B]]="activeTab() === 'criancas'"
+          [class.dark:text-[#FFC83D]]="activeTab() === 'criancas'"
+          [class.text-slate-400]="activeTab() !== 'criancas'"
+        >
+          <mat-icon class="text-[22px]" [class.text-[#22C55E]]="activeTab() === 'criancas'">groups</mat-icon>
+          <span>Crianças</span>
+        </button>
+        <button
+          type="button"
+          (click)="switchTab('perfil')"
+          class="flex flex-col items-center justify-center gap-0.5 text-[11px] font-bold"
+          [class.text-[#1E293B]]="activeTab() === 'perfil'"
+          [class.dark:text-[#FFC83D]]="activeTab() === 'perfil'"
+          [class.text-slate-400]="activeTab() !== 'perfil'"
+        >
+          <mat-icon class="text-[22px]" [class.text-[#FFC83D]]="activeTab() === 'perfil'">person</mat-icon>
+          <span>Perfil</span>
+        </button>
+      </nav>
+    </div>
+  `,
+})
+export class DriverDashboardComponent implements OnInit, OnDestroy {
+  public auth = inject(AuthService);
+  private vanKids = inject(VanKidsService);
+  private platformId = inject(PLATFORM_ID);
+
+  public todayIso = getTodayIsoDate();
+  public todayDisplay = getTodayDisplayDate();
+
+  public activeTab = signal<DriverTab>('inicio');
+  public loadingData = signal<boolean>(true);
+  public errorMsg = signal<string | null>(null);
+  public toastMsg = signal<string | null>(null);
+  public showConfetti = signal<boolean>(false);
+  public gpsError = signal<string | null>(null);
+  public lastGpsText = signal<string | null>(null);
+  public driverCurrentPos = signal<Posicao | null>(null);
+
+  public selectedRotaEscolaIds = signal<string[]>([]);
+  public loadingEditRotaEscolas = signal<boolean>(false);
+  public editingParadaBairroNome = signal<string>('');
+
+  public rotas = signal<Rota[]>([]);
+  public vinculosRota = signal<Vinculo[]>([]);
+  public pendingVinculos = signal<Vinculo[]>([]);
+  public presencasHoje = signal<Presenca[]>([]);
+  public historicoPresencas = signal<Presenca[]>([]);
+  public paradasDaRotaSelecionada = signal<Parada[]>([]);
+
+  public selectedRouteId = signal<string>('');
+  public selectedRoute = computed(() =>
+    this.rotas().find((r) => r.id === this.selectedRouteId()) ?? null
+  );
+
+  public firstName = computed(() => {
+    const nome = this.auth.perfil()?.nome?.trim() || 'Motorista';
+    return nome.split(/\s+/)[0];
+  });
+
+  public togglingRota = signal<boolean>(false);
+  public markingArrival = signal<boolean>(false);
+  public updatingChildId = signal<string | null>(null);
+  public loadingHistory = signal<boolean>(false);
+
+  public savingRota = signal<boolean>(false);
+  public editingRotaId = signal<string | null>(null);
+  public savingParada = signal<boolean>(false);
+  public editingParadaId = signal<string | null>(null);
+
+  public qrModalRota = signal<Rota | null>(null);
+  public qrCodeDataUrl = signal<string>('');
+
+  public selectedRouteControl = new FormControl('', { nonNullable: true });
+  public paradaRotaFilterControl = new FormControl('', { nonNullable: true });
+  public historyRotaControl = new FormControl('', { nonNullable: true });
+  public historyDateControl = new FormControl('', { nonNullable: true });
+  public historySearchControl = new FormControl('', { nonNullable: true });
+
+  public rotaForm = new FormGroup({
+    nome: new FormControl('', { nonNullable: true, validators: [Validators.required] }),
+    turno: new FormControl('manha', { nonNullable: true, validators: [Validators.required] }),
+  });
+
+  public paradaForm = new FormGroup({
+    nome: new FormControl('', { nonNullable: true, validators: [Validators.required] }),
+    bairro_id: new FormControl('', { nonNullable: true }),
+    ordem: new FormControl(1, { nonNullable: true, validators: [Validators.required, Validators.min(1)] }),
+    lat: new FormControl<number | null>(null),
+    lng: new FormControl<number | null>(null),
+  });
+
+  private watchId: number | null = null;
+  private lastGpsSentAt = 0;
+  private wakeLock: WakeLockSentinel | null = null;
+  private visibilityHandler: (() => void) | null = null;
+  private presencasChannel: RealtimeChannel | null = null;
+  private toastTimeout: ReturnType<typeof setTimeout> | null = null;
+  private confettiTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  public approvedVinculosOrdered = computed(() => {
+    return [...this.vinculosRota()]
+      .filter((v) => v.status === 'aprovado')
+      .sort((a, b) => (a.paradas?.ordem ?? 999) - (b.paradas?.ordem ?? 999));
+  });
+
+  public absentList = computed(() =>
+    this.approvedVinculosOrdered().filter((v) => this.getStatusForChild(v.crianca_id) === 'faltou')
+  );
+
+  public activeBoardingList = computed(() =>
+    this.approvedVinculosOrdered().filter((v) => this.getStatusForChild(v.crianca_id) !== 'faltou')
+  );
+
+  public groupedBoardingSections = computed(() => {
+    const rota = this.selectedRoute();
+    const orderMap = new Map<string, { nome: string; ordem: number }>();
+
+    const rotaEscolas = [...(rota?.rota_escolas ?? [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
+    for (const rel of rotaEscolas) {
+      const id = rel.escolas?.id || rel.escola_id;
+      const nome = rel.escolas?.nome;
+      if (id && nome) {
+        orderMap.set(id, { nome, ordem: rel.ordem ?? 999 });
+      }
+    }
+
+    const groups = new Map<string, { key: string; nome: string; ordem: number; ativos: Vinculo[]; faltas: Vinculo[] }>();
+
+    for (const v of this.approvedVinculosOrdered()) {
+      const schoolId = v.criancas?.escola_id || '';
+      const schoolName = v.criancas?.escolas?.nome || orderMap.get(schoolId)?.nome || '';
+      const isAbsent = this.getStatusForChild(v.crianca_id) === 'faltou';
+
+      let key = '__sem_escola__';
+      let nome = 'Sem escola informada';
+      let ordem = 10000;
+
+      if (schoolId) {
+        key = schoolId;
+        const meta = orderMap.get(schoolId);
+        if (meta) {
+          nome = meta.nome;
+          ordem = meta.ordem;
+        } else {
+          nome = schoolName || 'Outra escola';
+          ordem = 5000;
+        }
+      }
+
+      let group = groups.get(key);
+      if (!group) {
+        group = { key, nome, ordem, ativos: [], faltas: [] };
+        groups.set(key, group);
+      }
+      if (isAbsent) {
+        group.faltas.push(v);
+      } else {
+        group.ativos.push(v);
+      }
+    }
+
+    return [...groups.values()].sort((a, b) => {
+      if (a.ordem !== b.ordem) return a.ordem - b.ordem;
+      return a.nome.localeCompare(b.nome, 'pt-BR');
+    });
+  });
+
+  public previstosCount = computed(() => this.approvedVinculosOrdered().length);
+  public faltasCount = computed(() => this.absentList().length);
+  public embarcadosCount = computed(
+    () =>
+      this.approvedVinculosOrdered().filter((v) => {
+        const st = this.getStatusForChild(v.crianca_id);
+        return st === 'embarcou' || st === 'chegou_escola' || st === 'desembarcou';
+      }).length
+  );
+
+  public routeProgressPercent = computed(() => {
+    const expected = this.activeBoardingList().length;
+    if (expected === 0) return 0;
+    const completed = this.activeBoardingList().filter((v) => {
+      const st = this.getStatusForChild(v.crianca_id);
+      return st === 'embarcou' || st === 'chegou_escola' || st === 'desembarcou';
+    }).length;
+    return Math.round((completed / expected) * 100);
+  });
+
+  public filteredHistorico = computed(() => {
+    const search = this.historySearchControl.value.trim().toLowerCase();
+    const list = this.historicoPresencas();
+    if (!search) return list;
+    return list.filter((item) => (item.criancas?.nome || '').toLowerCase().includes(search));
+  });
+
+  async ngOnInit(): Promise<void> {
+    await this.loadInitialData();
+    this.subscribePresencas(this.selectedRouteId());
+  }
+
+  ngOnDestroy(): void {
+    this.stopGpsWatch();
+    this.vanKids.removeChannel(this.presencasChannel);
+    if (this.toastTimeout) clearTimeout(this.toastTimeout);
+    if (this.confettiTimeout) clearTimeout(this.confettiTimeout);
+  }
+
+  switchTab(tab: DriverTab): void {
+    this.activeTab.set(tab);
+    this.errorMsg.set(null);
+  }
+
+  private showToast(msg: string): void {
+    this.toastMsg.set(msg);
+    if (this.toastTimeout) clearTimeout(this.toastTimeout);
+    this.toastTimeout = setTimeout(() => this.toastMsg.set(null), 4000);
+  }
+
+  private triggerConfetti(): void {
+    this.showConfetti.set(true);
+    if (this.confettiTimeout) clearTimeout(this.confettiTimeout);
+    this.confettiTimeout = setTimeout(() => this.showConfetti.set(false), 3200);
+  }
+
+  getInitials(name?: string | null): string {
+    return getInitials(name);
+  }
+
+  formatTime(iso?: string | null): string {
+    return formatTimeShort(iso);
+  }
+
+  formatIsoDate(isoDate: string): string {
+    const [y, m, d] = isoDate.split('-');
+    if (!y || !m || !d) return isoDate;
+    return `${d}/${m}/${y}`;
+  }
+
+  formatTurno(turno?: string): string {
+    if (turno === 'manha') return 'Manhã';
+    if (turno === 'tarde') return 'Tarde';
+    if (turno === 'noite') return 'Noite';
+    return turno || '';
+  }
+
+  formatStatusLabel(status: StatusPresenca): string {
+    switch (status) {
+      case 'embarcou':
+        return 'Embarcou';
+      case 'chegou_escola':
+        return 'Chegou na escola';
+      case 'desembarcou':
+        return 'Desembarcou';
+      case 'faltou':
+        return 'Faltou';
+      default:
+        return 'Aguardando';
+    }
+  }
+
+  getStatusForChild(criancaId: string): StatusPresenca {
+    const found = this.presencasHoje().find((p) => p.crianca_id === criancaId);
+    return found?.status ?? 'vai';
+  }
+
+  private subscribePresencas(rotaId?: string): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+    if (this.presencasChannel) {
+      this.vanKids.removeChannel(this.presencasChannel);
+      this.presencasChannel = null;
+    }
+    const userId = this.auth.perfil()?.id;
+    if (!userId || !rotaId) return;
+
+    this.presencasChannel = this.vanKids.subscribePresencas(
+      'driver-presencas-' + rotaId,
+      (presenca) => {
+        if (presenca.rota_id === this.selectedRouteId() && presenca.data === this.todayIso) {
+          this.presencasHoje.update((list) => {
+            const idx = list.findIndex((p) => p.crianca_id === presenca.crianca_id);
+            if (idx >= 0) {
+              const updated = [...list];
+              updated[idx] = { ...updated[idx], ...presenca };
+              return updated;
+            }
+            return [...list, presenca];
+          });
+        }
+      },
+      rotaId
+    );
+  }
+
+  async loadInitialData(): Promise<void> {
+    const userId = this.auth.perfil()?.id;
+    if (!userId) return;
+
+    this.loadingData.set(true);
+    this.errorMsg.set(null);
+
+    try {
+      const [rotas, pendentes] = await Promise.all([
+        this.vanKids.getRotas(userId),
+        this.vanKids.getVinculosPendentesDoMotorista(userId),
+      ]);
+
+      this.rotas.set(rotas);
+      this.pendingVinculos.set(pendentes);
+
+      const currentSelected = this.selectedRouteId();
+      const target =
+        rotas.find((r) => r.id === currentSelected) ??
+        rotas.find((r) => r.ativa) ??
+        rotas[0];
+
+      if (target) {
+        this.selectedRouteControl.setValue(target.id);
+        this.selectedRouteId.set(target.id);
+        this.paradaRotaFilterControl.setValue(target.id);
+        this.historyRotaControl.setValue(target.id);
+        await Promise.all([
+          this.loadRouteOperationalData(target.id),
+          this.loadParadas(target.id),
+          this.loadHistorico(),
+        ]);
+
+        if (target.ativa) {
+          this.startGpsWatch(target.id);
+        }
+      }
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err, 'Erro ao carregar dados do motorista.'));
+    } finally {
+      this.loadingData.set(false);
+    }
+  }
+
+  async onSelectRoute(): Promise<void> {
+    const rotaId = this.selectedRouteControl.value;
+    this.selectedRouteId.set(rotaId);
+    this.stopGpsWatch();
+
+    if (!rotaId) {
+      this.subscribePresencas('');
+      this.vinculosRota.set([]);
+      this.presencasHoje.set([]);
+      return;
+    }
+
+    try {
+      this.subscribePresencas(rotaId);
+      await this.loadRouteOperationalData(rotaId);
+      const rota = this.selectedRoute();
+      if (rota?.ativa) {
+        this.startGpsWatch(rota.id);
+      }
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    }
+  }
+
+  private async loadRouteOperationalData(rotaId: string): Promise<void> {
+    const [vinculos, presencas] = await Promise.all([
+      this.vanKids.getVinculosDaRota(rotaId),
+      this.vanKids.getPresencasRotaPorData(rotaId, this.todayIso),
+    ]);
+    this.vinculosRota.set(vinculos);
+    this.presencasHoje.set(presencas);
+  }
+
+  async toggleRotaAtiva(ativa: boolean): Promise<void> {
+    const userId = this.auth.perfil()?.id;
+    const rotaId = this.selectedRouteId();
+    if (!userId || !rotaId) return;
+
+    this.togglingRota.set(true);
+    this.errorMsg.set(null);
+    this.gpsError.set(null);
+
+    try {
+      const updated = await this.vanKids.setRotaAtiva(rotaId, userId, ativa);
+      this.rotas.update((list) =>
+        list.map((r) => (r.id === rotaId ? { ...r, ativa: updated.ativa } : r))
+      );
+
+      if (ativa) {
+        this.startGpsWatch(rotaId);
+        this.showToast('Rota iniciada! GPS ativado.');
+      } else {
+        this.stopGpsWatch();
+        this.showToast('Rota finalizada.');
+      }
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.togglingRota.set(false);
+    }
+  }
+
+  private requestWakeLock(): void {
+    if (isPlatformBrowser(this.platformId) && 'wakeLock' in navigator && navigator.wakeLock) {
+      navigator.wakeLock
+        .request('screen')
+        .then((sentinel) => {
+          this.wakeLock = sentinel;
+        })
+        .catch(() => undefined);
+    }
+  }
+
+  private startGpsWatch(rotaId: string): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+
+    this.stopGpsWatch();
+    this.requestWakeLock();
+
+    this.visibilityHandler = () => {
+      if (document.visibilityState === 'visible' && this.selectedRoute()?.ativa) {
+        this.requestWakeLock();
+      }
+    };
+    document.addEventListener('visibilitychange', this.visibilityHandler);
+
+    if (!('geolocation' in navigator)) {
+      this.gpsError.set('Geolocalização não suportada neste navegador.');
+      return;
+    }
+
+    this.watchId = navigator.geolocation.watchPosition(
+      (position) => {
+        const lat = position.coords.latitude;
+        const lng = position.coords.longitude;
+        this.driverCurrentPos.set({
+          rota_id: rotaId,
+          lat,
+          lng,
+          criado_em: new Date().toISOString(),
+        });
+
+        const now = Date.now();
+        if (now - this.lastGpsSentAt < 5000) return;
+        this.lastGpsSentAt = now;
+        this.gpsError.set(null);
+
+        void this.vanKids
+          .inserirPosicao(rotaId, lat, lng)
+          .then(() => {
+            this.lastGpsText.set(formatTimeWithSeconds());
+          })
+          .catch((err) => {
+            this.gpsError.set(formatSupabaseError(err));
+          });
+      },
+      (geoErr) => {
+        if (geoErr.code === geoErr.PERMISSION_DENIED) {
+          this.gpsError.set('Permissão de GPS negada. Habilite a localização no navegador.');
+        } else {
+          this.gpsError.set('Não foi possível obter a posição GPS atual.');
+        }
+      },
+      {
+        enableHighAccuracy: true,
+        maximumAge: 4000,
+        timeout: 10000,
+      }
+    );
+  }
+
+  private stopGpsWatch(): void {
+    if (this.watchId !== null && isPlatformBrowser(this.platformId) && 'geolocation' in navigator) {
+      navigator.geolocation.clearWatch(this.watchId);
+      this.watchId = null;
+    }
+    if (this.visibilityHandler && isPlatformBrowser(this.platformId)) {
+      document.removeEventListener('visibilitychange', this.visibilityHandler);
+      this.visibilityHandler = null;
+    }
+    if (this.wakeLock) {
+      void this.wakeLock.release().catch(() => undefined);
+      this.wakeLock = null;
+    }
+  }
+
+  async registrarPresenca(criancaId: string, status: StatusPresenca): Promise<void> {
+    const rotaId = this.selectedRouteId();
+    if (!rotaId) return;
+
+    this.updatingChildId.set(criancaId);
+    this.errorMsg.set(null);
+
+    try {
+      const saved = await this.vanKids.upsertPresenca({
+        crianca_id: criancaId,
+        rota_id: rotaId,
+        status,
+        data: this.todayIso,
+      });
+
+      this.presencasHoje.update((list) => {
+        const idx = list.findIndex((p) => p.crianca_id === criancaId);
+        if (idx >= 0) {
+          const copy = [...list];
+          copy[idx] = { ...copy[idx], ...saved };
+          return copy;
+        }
+        return [...list, saved];
+      });
+
+      this.showToast(status === 'embarcou' ? 'Embarque registrado!' : 'Desembarque registrado!');
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.updatingChildId.set(null);
+    }
+  }
+
+  async marcarChegadaNaEscola(): Promise<void> {
+    const rotaId = this.selectedRouteId();
+    if (!rotaId) return;
+
+    const targetIds = this.activeBoardingList()
+      .filter((v) => {
+        const status = this.getStatusForChild(v.crianca_id);
+        return status === 'embarcou' || status === 'vai';
+      })
+      .map((v) => v.crianca_id);
+
+    this.markingArrival.set(true);
+    this.errorMsg.set(null);
+
+    try {
+      if (targetIds.length > 0) {
+        await this.vanKids.registrarChegadaNaEscola(rotaId, targetIds);
+        const updated = await this.vanKids.getPresencasRotaPorData(rotaId, this.todayIso);
+        this.presencasHoje.set(updated);
+      }
+      this.triggerConfetti();
+      this.showToast('Chegada na escola confirmada! Pais notificados.');
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.markingArrival.set(false);
+    }
+  }
+
+  async responderVinculo(vinculoId: string, status: 'aprovado' | 'recusado'): Promise<void> {
+    this.errorMsg.set(null);
+    try {
+      await this.vanKids.updateVinculoStatus(vinculoId, status);
+      this.pendingVinculos.update((list) => list.filter((v) => v.id !== vinculoId));
+      if (this.selectedRouteId()) {
+        await this.loadRouteOperationalData(this.selectedRouteId());
+      }
+      this.showToast(status === 'aprovado' ? 'Vínculo aprovado!' : 'Solicitação recusada.');
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    }
+  }
+
+  async loadHistorico(): Promise<void> {
+    const rotaId = this.historyRotaControl.value;
+    if (!rotaId) {
+      this.historicoPresencas.set([]);
+      return;
+    }
+
+    this.loadingHistory.set(true);
+    try {
+      const dateFilter = this.historyDateControl.value || undefined;
+      const list = await this.vanKids.getHistoricoPresencas(rotaId, dateFilter);
+      this.historicoPresencas.set(list);
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.loadingHistory.set(false);
+    }
+  }
+
+  formatTipoEscola(tipo?: string | null): string {
+    switch ((tipo || '').toLowerCase()) {
+      case 'municipal':
+        return 'Municipal';
+      case 'estadual':
+        return 'Estadual';
+      case 'particular':
+        return 'Particular';
+      case 'federal':
+        return 'Federal';
+      default:
+        return 'Escola';
+    }
+  }
+
+  getTipoBadgeClass(tipo?: string | null): string {
+    switch ((tipo || '').toLowerCase()) {
+      case 'municipal':
+        return 'bg-[#22C55E]/15 text-emerald-700 dark:bg-[#22C55E]/25 dark:text-emerald-300';
+      case 'estadual':
+        return 'bg-[#3B82F6]/15 text-blue-700 dark:bg-[#3B82F6]/25 dark:text-blue-300';
+      case 'particular':
+        return 'bg-[#FFC83D]/30 text-amber-900 dark:bg-[#FFC83D]/25 dark:text-amber-200';
+      case 'federal':
+        return 'bg-slate-200 text-slate-700 dark:bg-slate-700 dark:text-slate-200';
+      default:
+        return 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300';
+    }
+  }
+
+  getRotaEscolasOrdered(rota: Rota): { id: string; nome: string; tipo?: string | null; endereco?: string | null; bairros?: { nome: string } | null }[] {
+    return [...(rota.rota_escolas ?? [])]
+      .sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0))
+      .map((re) => re.escolas)
+      .filter((esc): esc is NonNullable<typeof esc> => Boolean(esc?.id && esc?.nome));
+  }
+
+  getPrimaryRotaSchool(rota: Rota): Escola | null {
+    return this.getRotaEscolasOrdered(rota)[0] ?? null;
+  }
+
+  formatRotaEscolasLabel(rota: Rota): string {
+    const list = this.getRotaEscolasOrdered(rota);
+    if (list.length === 0) return 'Sem escola vinculada';
+    return list.map((e) => e.nome).join(' · ');
+  }
+
+  onParadaBairroChange(bairroId: string): void {
+    this.paradaForm.patchValue({ bairro_id: bairroId });
+  }
+
+  // ---------------- ROTAS CRUD ----------------
+  async startEditRota(r: Rota): Promise<void> {
+    this.editingRotaId.set(r.id);
+    this.rotaForm.setValue({
+      nome: r.nome,
+      turno: r.turno || 'manha',
+    });
+
+    this.loadingEditRotaEscolas.set(true);
+    try {
+      const rels = await this.vanKids.getRotaEscolas(r.id);
+      const ids = rels
+        .sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0))
+        .map((rel) => rel.escola_id || rel.escolas?.id || '')
+        .filter(Boolean);
+      this.selectedRotaEscolaIds.set(ids);
+    } catch {
+      const fallbackIds = this.getRotaEscolasOrdered(r).map((e) => e.id);
+      this.selectedRotaEscolaIds.set(fallbackIds);
+    } finally {
+      this.loadingEditRotaEscolas.set(false);
+    }
+  }
+
+  cancelEditRota(): void {
+    this.editingRotaId.set(null);
+    this.rotaForm.reset({ nome: '', turno: 'manha' });
+    this.selectedRotaEscolaIds.set([]);
+  }
+
+  async saveRota(): Promise<void> {
+    const userId = this.auth.perfil()?.id;
+    if (!userId) return;
+
+    const { nome, turno } = this.rotaForm.getRawValue();
+    const escolaIds = this.selectedRotaEscolaIds();
+
+    if (!nome.trim()) {
+      this.errorMsg.set('Informe o nome da rota.');
+      return;
+    }
+    if (escolaIds.length === 0) {
+      this.errorMsg.set('Selecione pelo menos 1 escola atendida para salvar a rota.');
+      return;
+    }
+
+    this.savingRota.set(true);
+    this.errorMsg.set(null);
+
+    try {
+      const editId = this.editingRotaId();
+      if (editId) {
+        const updated = await this.vanKids.updateRota(editId, userId, {
+          escola_ids: escolaIds,
+          nome,
+          turno,
+        });
+        this.rotas.update((list) => list.map((r) => (r.id === editId ? { ...r, ...updated } : r)));
+        this.showToast('Rota atualizada.');
+      } else {
+        const created = await this.vanKids.createRota({
+          motorista_id: userId,
+          escola_ids: escolaIds,
+          nome,
+          turno,
+        });
+        this.rotas.update((list) => [created, ...list]);
+        if (!this.selectedRouteId()) {
+          this.selectedRouteControl.setValue(created.id);
+          this.selectedRouteId.set(created.id);
+        }
+        this.paradaRotaFilterControl.setValue(created.id);
+        await this.loadParadas(created.id);
+        this.showToast(`Rota criada! Código: ${created.codigo_convite}`);
+      }
+      this.cancelEditRota();
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.savingRota.set(false);
+    }
+  }
+
+  async removeRota(id: string): Promise<void> {
+    const userId = this.auth.perfil()?.id;
+    if (!userId) return;
+    this.errorMsg.set(null);
+    try {
+      await this.vanKids.deleteRota(id, userId);
+      this.rotas.update((list) => list.filter((r) => r.id !== id));
+      if (this.selectedRouteId() === id) {
+        this.selectedRouteControl.setValue('');
+        this.selectedRouteId.set('');
+      }
+      this.showToast('Rota removida.');
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    }
+  }
+
+  async openQrModal(rota: Rota): Promise<void> {
+    this.qrModalRota.set(rota);
+    try {
+      const dataUrl = await QRCode.toDataURL(rota.codigo_convite, {
+        width: 240,
+        margin: 2,
+        color: { dark: '#1E293B', light: '#FFFFFF' },
+      });
+      this.qrCodeDataUrl.set(dataUrl);
+    } catch {
+      this.qrCodeDataUrl.set('');
+    }
+  }
+
+  async copyCode(code: string): Promise<void> {
+    if (!isPlatformBrowser(this.platformId)) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      this.showToast(`Código ${code} copiado!`);
+    } catch {
+      this.showToast(`Código: ${code}`);
+    }
+  }
+
+  // ---------------- PARADAS CRUD ----------------
+  async onSelectParadaRota(): Promise<void> {
+    const rotaId = this.paradaRotaFilterControl.value;
+    this.cancelEditParada();
+    await this.loadParadas(rotaId);
+  }
+
+  private async loadParadas(rotaId: string): Promise<void> {
+    if (!rotaId) {
+      this.paradasDaRotaSelecionada.set([]);
+      return;
+    }
+    try {
+      const list = await this.vanKids.getParadas(rotaId);
+      this.paradasDaRotaSelecionada.set(list);
+      if (!this.editingParadaId()) {
+        this.paradaForm.patchValue({ ordem: list.length + 1 });
+      }
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    }
+  }
+
+  captureCurrentLocationForStop(): void {
+    if (!isPlatformBrowser(this.platformId) || !('geolocation' in navigator)) {
+      this.errorMsg.set('Geolocalização não disponível neste navegador.');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        this.paradaForm.patchValue({
+          lat: Number(pos.coords.latitude.toFixed(6)),
+          lng: Number(pos.coords.longitude.toFixed(6)),
+        });
+        this.showToast('Coordenadas capturadas!');
+      },
+      () => {
+        this.errorMsg.set('Não foi possível capturar sua localização atual.');
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    );
+  }
+
+  startEditParada(p: Parada): void {
+    this.editingParadaId.set(p.id);
+    this.editingParadaBairroNome.set(p.bairros?.nome || '');
+    this.paradaForm.setValue({
+      nome: p.nome,
+      bairro_id: p.bairro_id || '',
+      ordem: p.ordem,
+      lat: p.lat ?? null,
+      lng: p.lng ?? null,
+    });
+  }
+
+  cancelEditParada(): void {
+    this.editingParadaId.set(null);
+    this.editingParadaBairroNome.set('');
+    this.paradaForm.reset({
+      nome: '',
+      bairro_id: '',
+      ordem: this.paradasDaRotaSelecionada().length + 1,
+      lat: null,
+      lng: null,
+    });
+  }
+
+  async saveParada(): Promise<void> {
+    const userId = this.auth.perfil()?.id;
+    const rotaId = this.paradaRotaFilterControl.value;
+    if (!userId || !rotaId) return;
+
+    const { nome, bairro_id, ordem, lat, lng } = this.paradaForm.getRawValue();
+    if (!nome.trim()) {
+      this.errorMsg.set('Informe o nome da parada.');
+      return;
+    }
+
+    this.savingParada.set(true);
+    this.errorMsg.set(null);
+
+    try {
+      const editId = this.editingParadaId();
+      if (editId) {
+        await this.vanKids.updateParada(editId, {
+          nome,
+          bairro_id: bairro_id || null,
+          ordem: Number(ordem) || 1,
+          lat,
+          lng,
+        });
+        this.showToast('Parada atualizada.');
+      } else {
+        await this.vanKids.createParada({
+          rota_id: rotaId,
+          nome,
+          bairro_id: bairro_id || null,
+          ordem: Number(ordem) || 1,
+          lat,
+          lng,
+        });
+        this.showToast('Parada adicionada!');
+      }
+      this.cancelEditParada();
+      await this.loadParadas(rotaId);
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.savingParada.set(false);
+    }
+  }
+
+  async removeParada(id: string): Promise<void> {
+    const rotaId = this.paradaRotaFilterControl.value;
+    this.errorMsg.set(null);
+    try {
+      await this.vanKids.deleteParada(id);
+      await this.loadParadas(rotaId);
+      this.showToast('Parada removida.');
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    }
+  }
+}

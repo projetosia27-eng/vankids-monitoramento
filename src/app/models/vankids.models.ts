@@ -1,0 +1,124 @@
+export type PapelUsuario = 'motorista' | 'pai';
+
+export type TipoEscola = 'municipal' | 'estadual' | 'particular' | 'federal';
+
+export interface Bairro {
+  id: string;
+  nome: string;
+  cidade?: string | null;
+}
+
+export interface Perfil {
+  id: string;
+  nome: string;
+  papel: PapelUsuario;
+  telefone?: string | null;
+  foto_url?: string | null;
+  created_at?: string;
+}
+
+export interface Escola {
+  id: string;
+  motorista_id?: string | null;
+  nome: string;
+  endereco?: string | null;
+  cep?: string | null;
+  tipo?: TipoEscola | string | null;
+  cidade?: string | null;
+  bairro_id?: string | null;
+  bairros?: { nome: string } | null;
+  lat?: number | null;
+  lng?: number | null;
+  created_at?: string;
+}
+
+export interface Parada {
+  id: string;
+  rota_id: string;
+  nome: string;
+  endereco?: string | null;
+  bairro_id?: string | null;
+  bairros?: { nome: string } | null;
+  ordem: number;
+  lat?: number | null;
+  lng?: number | null;
+}
+
+export interface RotaEscola {
+  rota_id?: string;
+  escola_id?: string;
+  ordem: number;
+  escolas?: {
+    id: string;
+    nome: string;
+    tipo?: TipoEscola | string | null;
+    endereco?: string | null;
+    bairros?: { nome: string } | null;
+  } | null;
+}
+
+export interface Rota {
+  id: string;
+  motorista_id: string;
+  nome: string;
+  turno: 'manha' | 'tarde' | 'noite' | string;
+  codigo_convite: string;
+  ativa: boolean;
+  rota_escolas?: RotaEscola[];
+  paradas?: Parada[];
+}
+
+export interface Crianca {
+  id: string;
+  pai_id: string;
+  nome: string;
+  foto_url?: string | null;
+  foto?: string | null;
+  escola_id?: string | null;
+  bairro_id?: string | null;
+  escolas?: { nome: string; tipo?: string | null } | null;
+  bairros?: { nome: string } | null;
+  escola_nome?: string | null;
+  observacoes?: string | null;
+}
+
+export type StatusVinculo = 'pendente' | 'aprovado' | 'recusado';
+
+export interface Vinculo {
+  id: string;
+  rota_id: string;
+  crianca_id: string;
+  parada_id?: string | null;
+  status: StatusVinculo;
+  criancas?: Crianca | null;
+  rotas?: Rota | null;
+  paradas?: Parada | null;
+}
+
+export type StatusPresenca =
+  | 'vai'
+  | 'faltou'
+  | 'embarcou'
+  | 'desembarcou'
+  | 'chegou_escola';
+
+export interface Presenca {
+  id?: string;
+  crianca_id: string;
+  rota_id: string;
+  data: string;
+  status: StatusPresenca;
+  embarcou_em?: string | null;
+  desembarcou_em?: string | null;
+  chegou_escola_em?: string | null;
+  atualizado_em?: string | null;
+  criancas?: Crianca | null;
+}
+
+export interface Posicao {
+  id?: string;
+  rota_id: string;
+  lat: number;
+  lng: number;
+  criado_em?: string;
+}

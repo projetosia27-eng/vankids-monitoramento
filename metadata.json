@@ -1,0 +1,6 @@
+{
+  "name": "VanKids - Monitoramento Escolar",
+  "description": "Aplicativo mobile-first de monitoramento escolar de crianças em vans, com rotas, GPS em tempo real, QR Code e gestão de presença.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
