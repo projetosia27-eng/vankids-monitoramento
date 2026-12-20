@@ -579,12 +579,57 @@ type DriverTab = 'inicio' | 'rota' | 'criancas' | 'perfil';
                           </div>
                         </div>
 
-                        <div class="flex items-center justify-between text-xs pt-2 border-t border-amber-200/50 dark:border-slate-700">
-                          <span>Código: <strong class="font-mono text-sm">{{ r.codigo_convite }}</strong></span>
-                          <button type="button" (click)="copyCode(r.codigo_convite)" class="font-bold text-[#3B82F6] hover:underline flex items-center gap-1">
-                            <mat-icon class="text-[15px]">content_copy</mat-icon>
-                            <span>Copiar</span>
-                          </button>
+                        <div class="pt-3 border-t border-amber-200/50 dark:border-slate-700 space-y-2.5">
+                          <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span>Código: <strong class="font-mono text-sm">{{ r.codigo_convite }}</strong></span>
+                            <div class="flex items-center gap-2">
+                              <button
+                                type="button"
+                                (click)="copyCode(r.codigo_convite)"
+                                class="btn-tactile min-h-[38px] px-3 rounded-xl bg-white dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 font-bold text-[#3B82F6] hover:bg-blue-50 dark:hover:bg-slate-700 flex items-center gap-1"
+                              >
+                                <mat-icon class="text-[15px]">content_copy</mat-icon>
+                                <span>Copiar código</span>
+                              </button>
+                              <button
+                                type="button"
+                                (click)="shareInvite(r)"
+                                class="btn-tactile min-h-[38px] px-3 rounded-xl bg-[#22C55E]/15 hover:bg-[#22C55E]/25 font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1"
+                              >
+                                <mat-icon class="text-[15px]">share</mat-icon>
+                                <span>Compartilhar convite</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <div class="rounded-2xl bg-white/80 dark:bg-slate-900/60 border border-amber-200/50 dark:border-slate-700/70 p-3 flex items-start justify-between gap-3">
+                            <div class="space-y-0.5 min-w-0">
+                              <div class="text-xs font-bold text-[#1E293B] dark:text-slate-100">
+                                Aparecer na busca dos pais
+                              </div>
+                              <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                                Quando ligado, pais que perderam o código podem encontrar sua rota pela escola e pedir vaga. Você aprova cada pedido.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              [attr.aria-checked]="Boolean(r.visivel_na_busca)"
+                              [attr.aria-label]="'Aparecer na busca dos pais para ' + r.nome"
+                              [disabled]="togglingVisibilityRotaId() === r.id"
+                              (click)="toggleVisivelNaBusca(r)"
+                              class="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-[#3B82F6]/40 disabled:opacity-60 mt-0.5"
+                              [class.bg-[#22C55E]]="r.visivel_na_busca"
+                              [class.bg-slate-300]="!r.visivel_na_busca"
+                              [class.dark:bg-slate-600]="!r.visivel_na_busca"
+                            >
+                              <span
+                                class="inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform"
+                                [class.translate-x-6]="r.visivel_na_busca"
+                                [class.translate-x-1]="!r.visivel_na_busca"
+                              ></span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                     }
@@ -713,13 +758,25 @@ type DriverTab = 'inicio' | 'rota' | 'criancas' | 'perfil';
               } @else {
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                   @for (v of pendingVinculos(); track v.id) {
+                    @let routeStops = getParadasForRoute(v.rota_id);
                     <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-5 space-y-4 shadow-sm">
-                      <div class="flex items-center gap-3.5">
+                      <div class="flex items-start gap-3.5">
                         <div class="w-12 h-12 rounded-full bg-[#FFC83D] text-[#1E293B] font-extrabold text-sm flex items-center justify-center shrink-0">
                           {{ getInitials(v.criancas?.nome) }}
                         </div>
-                        <div class="min-w-0">
-                          <h3 class="font-display font-bold text-base text-[#1E293B] dark:text-slate-50 truncate">{{ v.criancas?.nome }}</h3>
+                        <div class="min-w-0 flex-1 space-y-1">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <h3 class="font-display font-bold text-base text-[#1E293B] dark:text-slate-50 truncate">{{ v.criancas?.nome }}</h3>
+                            @if (v.origem === 'busca') {
+                              <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#3B82F6]/15 text-[#3B82F6] dark:text-blue-300">
+                                Pedido pela busca
+                              </span>
+                            } @else {
+                              <span class="px-2 py-0.5 rounded-full text-[11px] font-bold bg-[#FFC83D]/30 text-[#1E293B] dark:text-amber-200">
+                                Pelo código
+                              </span>
+                            }
+                          </div>
                           <p class="text-xs text-slate-500 dark:text-slate-400 truncate">
                             {{ v.rotas?.nome }} · {{ v.paradas?.nome || 'Parada a definir' }}
                             @if (v.paradas?.bairros?.nome) {
@@ -727,7 +784,7 @@ type DriverTab = 'inicio' | 'rota' | 'criancas' | 'perfil';
                             }
                           </p>
                           @if (v.criancas?.escolas?.nome || v.criancas?.bairros?.nome) {
-                            <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                            <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                               @if (v.criancas?.escolas?.nome) {
                                 <span>{{ v.criancas?.escolas?.nome }}</span>
                               }
@@ -742,12 +799,41 @@ type DriverTab = 'inicio' | 'rota' | 'criancas' | 'perfil';
                         </div>
                       </div>
 
+                      <div>
+                        <label [for]="'pending-parada-' + v.id" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
+                          Parada do aluno ao aprovar
+                        </label>
+                        <select
+                          [id]="'pending-parada-' + v.id"
+                          [value]="getSelectedPendingParada(v)"
+                          (change)="onPendingParadaChange(v.id, $event)"
+                          class="w-full min-h-[48px] px-3 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                        >
+                          <option value="">Sem parada definida</option>
+                          @for (p of routeStops; track p.id) {
+                            <option [value]="p.id">
+                              {{ p.ordem }}. {{ p.nome }}@if (p.bairros?.nome) { — {{ p.bairros?.nome }} }
+                            </option>
+                          }
+                        </select>
+                      </div>
+
                       <div class="grid grid-cols-2 gap-2.5">
-                        <button type="button" (click)="responderVinculo(v.id, 'aprovado')" class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#22C55E] hover:bg-green-600 text-white font-bold text-sm flex items-center justify-center gap-1.5">
+                        <button
+                          type="button"
+                          [disabled]="respondingVinculoId() === v.id"
+                          (click)="responderVinculo(v, 'aprovado')"
+                          class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#22C55E] hover:bg-green-600 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-1.5"
+                        >
                           <mat-icon class="text-[18px]">check</mat-icon>
                           <span>Aprovar</span>
                         </button>
-                        <button type="button" (click)="responderVinculo(v.id, 'recusado')" class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#FF6B6B]/15 hover:bg-[#FF6B6B]/25 text-red-700 dark:text-red-300 font-bold text-sm flex items-center justify-center gap-1.5">
+                        <button
+                          type="button"
+                          [disabled]="respondingVinculoId() === v.id"
+                          (click)="responderVinculo(v, 'recusado')"
+                          class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#FF6B6B]/15 hover:bg-[#FF6B6B]/25 disabled:opacity-60 text-red-700 dark:text-red-300 font-bold text-sm flex items-center justify-center gap-1.5"
+                        >
                           <mat-icon class="text-[18px]">close</mat-icon>
                           <span>Recusar</span>
                         </button>
@@ -895,13 +981,19 @@ type DriverTab = 'inicio' | 'rota' | 'criancas' | 'perfil';
               </div>
             }
 
-            <div class="bg-[#FFFBEB] dark:bg-slate-800 rounded-2xl p-3 flex items-center justify-between">
-              <span class="font-mono font-extrabold text-xl tracking-widest text-[#1E293B] dark:text-slate-50 pl-2">
-                {{ qrRota.codigo_convite }}
-              </span>
-              <button type="button" (click)="copyCode(qrRota.codigo_convite)" class="btn-tactile min-h-[48px] px-4 rounded-xl bg-[#FFC83D] text-[#1E293B] font-extrabold text-xs flex items-center gap-1.5">
-                <mat-icon class="text-[16px]">content_copy</mat-icon>
-                <span>Copiar</span>
+            <div class="space-y-2.5">
+              <div class="bg-[#FFFBEB] dark:bg-slate-800 rounded-2xl p-3 flex items-center justify-between">
+                <span class="font-mono font-extrabold text-xl tracking-widest text-[#1E293B] dark:text-slate-50 pl-2">
+                  {{ qrRota.codigo_convite }}
+                </span>
+                <button type="button" (click)="copyCode(qrRota.codigo_convite)" class="btn-tactile min-h-[48px] px-4 rounded-xl bg-[#FFC83D] text-[#1E293B] font-extrabold text-xs flex items-center gap-1.5">
+                  <mat-icon class="text-[16px]">content_copy</mat-icon>
+                  <span>Copiar código</span>
+                </button>
+              </div>
+              <button type="button" (click)="shareInvite(qrRota)" class="btn-tactile w-full min-h-[48px] px-4 rounded-2xl bg-[#22C55E] hover:bg-green-600 text-white font-extrabold text-sm flex items-center justify-center gap-2">
+                <mat-icon class="text-[18px]">share</mat-icon>
+                <span>Compartilhar convite</span>
               </button>
             </div>
           </div>
@@ -997,9 +1089,13 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
   });
 
   public togglingRota = signal<boolean>(false);
+  public togglingVisibilityRotaId = signal<string | null>(null);
   public markingArrival = signal<boolean>(false);
   public updatingChildId = signal<string | null>(null);
+  public respondingVinculoId = signal<string | null>(null);
   public loadingHistory = signal<boolean>(false);
+
+  public selectedPendingParadas = signal<Record<string, string>>({});
 
   public savingRota = signal<boolean>(false);
   public editingRotaId = signal<string | null>(null);
@@ -1008,6 +1104,8 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
 
   public qrModalRota = signal<Rota | null>(null);
   public qrCodeDataUrl = signal<string>('');
+
+  protected readonly Boolean = Boolean;
 
   public selectedRouteControl = new FormControl('', { nonNullable: true });
   public paradaRotaFilterControl = new FormControl('', { nonNullable: true });
@@ -1481,17 +1579,53 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     }
   }
 
-  async responderVinculo(vinculoId: string, status: 'aprovado' | 'recusado'): Promise<void> {
+  getParadasForRoute(rotaId: string): Parada[] {
+    const rota = this.rotas().find((r) => r.id === rotaId);
+    return [...(rota?.paradas ?? [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
+  }
+
+  getSelectedPendingParada(vinculo: Vinculo): string {
+    const map = this.selectedPendingParadas();
+    if (vinculo.id in map) {
+      return map[vinculo.id];
+    }
+    return vinculo.parada_id || '';
+  }
+
+  onPendingParadaChange(vinculoId: string, event: Event): void {
+    const target = event.target as HTMLSelectElement | null;
+    const value = target?.value ?? '';
+    this.selectedPendingParadas.update((prev) => ({
+      ...prev,
+      [vinculoId]: value,
+    }));
+  }
+
+  async responderVinculo(vinculo: Vinculo, status: 'aprovado' | 'recusado'): Promise<void> {
     this.errorMsg.set(null);
+    this.respondingVinculoId.set(vinculo.id);
     try {
-      await this.vanKids.updateVinculoStatus(vinculoId, status);
-      this.pendingVinculos.update((list) => list.filter((v) => v.id !== vinculoId));
+      const paradaId =
+        status === 'aprovado' ? this.getSelectedPendingParada(vinculo) || null : undefined;
+      await this.vanKids.updateVinculoStatus(vinculo.id, status, paradaId);
+      this.pendingVinculos.update((list) => list.filter((v) => v.id !== vinculo.id));
+      this.selectedPendingParadas.update((prev) => {
+        const next = { ...prev };
+        delete next[vinculo.id];
+        return next;
+      });
       if (this.selectedRouteId()) {
         await this.loadRouteOperationalData(this.selectedRouteId());
       }
-      this.showToast(status === 'aprovado' ? 'Vínculo aprovado!' : 'Solicitação recusada.');
+      this.showToast(
+        status === 'aprovado'
+          ? 'Vínculo aprovado!'
+          : 'Solicitação recusada. O pai não poderá pedir novamente para esta rota.'
+      );
     } catch (err) {
       this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.respondingVinculoId.set(null);
     }
   }
 
@@ -1679,6 +1813,61 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     }
   }
 
+  async toggleVisivelNaBusca(rota: Rota): Promise<void> {
+    const userId = this.auth.perfil()?.id;
+    if (!userId) return;
+
+    const nextVal = !rota.visivel_na_busca;
+    this.togglingVisibilityRotaId.set(rota.id);
+    this.errorMsg.set(null);
+
+    try {
+      const updated = await this.vanKids.setRotaVisivelNaBusca(rota.id, userId, nextVal);
+      this.rotas.update((list) =>
+        list.map((r) => (r.id === rota.id ? { ...r, visivel_na_busca: updated.visivel_na_busca } : r))
+      );
+      this.showToast(
+        updated.visivel_na_busca
+          ? 'Rota visível na busca dos pais.'
+          : 'Rota ocultada da busca dos pais.'
+      );
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.togglingVisibilityRotaId.set(null);
+    }
+  }
+
+  async shareInvite(rota: Rota): Promise<void> {
+    if (!isPlatformBrowser(this.platformId)) return;
+
+    const appUrl = window.location.origin + window.location.pathname;
+    const text = `Olá! Para acompanhar seu filho na van pelo VanKids, use o código ${rota.codigo_convite} da rota ${rota.nome}. Acesse: ${appUrl}?codigo=${encodeURIComponent(rota.codigo_convite)}`;
+
+    if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+      try {
+        await navigator.share({
+          title: `Convite VanKids - ${rota.nome}`,
+          text,
+        });
+        return;
+      } catch (err) {
+        if ((err as { name?: string })?.name === 'AbortError') {
+          return;
+        }
+      }
+    }
+
+    const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+    const link = document.createElement('a');
+    link.href = waUrl;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
   async copyCode(code: string): Promise<void> {
     if (!isPlatformBrowser(this.platformId)) return;
     try {
@@ -1704,6 +1893,9 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     try {
       const list = await this.vanKids.getParadas(rotaId);
       this.paradasDaRotaSelecionada.set(list);
+      this.rotas.update((rotas) =>
+        rotas.map((r) => (r.id === rotaId ? { ...r, paradas: list } : r))
+      );
       if (!this.editingParadaId()) {
         this.paradaForm.patchValue({ ordem: list.length + 1 });
       }

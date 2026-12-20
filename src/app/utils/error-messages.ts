@@ -49,6 +49,35 @@ export function formatSupabaseError(error: unknown, fallback = 'Ocorreu um erro 
   return message || fallback;
 }
 
+export function formatRpcError(error: unknown, fallback = 'Não foi possível concluir a ação.'): string {
+  if (!error) return fallback;
+
+  const message =
+    typeof error === 'string'
+      ? error.trim()
+      : (
+          (error as { message?: string; details?: string }).message ||
+          (error as { error_description?: string }).error_description ||
+          ''
+        ).trim();
+
+  const code = (error as { code?: string }).code || '';
+  const lower = message.toLowerCase();
+
+  if (code === '42501') {
+    console.error('Erro de permissão no Supabase (42501):', error);
+    return 'Sem permissão para esta ação';
+  }
+  if (lower.includes('network') || lower.includes('failed to fetch')) {
+    return 'Sem conexão com o servidor. Verifique sua internet e tente novamente.';
+  }
+  // Preserve database messages verbatim in Portuguese
+  if (message) {
+    return message;
+  }
+  return fallback;
+}
+
 export const APP_TIMEZONE = 'America/Sao_Paulo';
 
 export function getTodayIsoDate(): string {

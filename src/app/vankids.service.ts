@@ -1,4 +1,4 @@
-import { Injectable } from '@angular/core';
+import { Injectable, signal } from '@angular/core';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import {
@@ -9,18 +9,22 @@ import {
   Posicao,
   Presenca,
   Rota,
+  RotaBuscaResultado,
   RotaEscola,
   StatusPresenca,
   StatusVinculo,
   TipoEscola,
   Vinculo,
 } from './models/vankids.models';
-import { formatSupabaseError, getTodayIsoDate } from './utils/error-messages';
+import { formatRpcError, formatSupabaseError, getTodayIsoDate } from './utils/error-messages';
 
 @Injectable({
   providedIn: 'root',
 })
 export class VanKidsService {
+  // In-memory invite code captured from ?codigo=XXXX (survives login/signup without localStorage)
+  public pendingInviteCode = signal<string>('');
+
   private escolasCaieirasCache: Escola[] | null = null;
   private escolasCaieirasInFlight: Promise<Escola[]> | null = null;
   private bairrosCaieirasCache: Bairro[] | null = null;
@@ -258,7 +262,7 @@ export class VanKidsService {
         codigo_convite,
         ativa: false,
       })
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, visivel_na_busca')
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao criar rota.'));
@@ -302,7 +306,7 @@ export class VanKidsService {
       })
       .eq('id', id)
       .eq('motorista_id', motoristaId)
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, visivel_na_busca')
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar rota.'));
@@ -336,10 +340,25 @@ export class VanKidsService {
       .update({ ativa })
       .eq('id', id)
       .eq('motorista_id', motoristaId)
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, visivel_na_busca')
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar status da rota.'));
+    return data as Rota;
+  }
+
+  async setRotaVisivelNaBusca(id: string, motoristaId: string, visivel: boolean): Promise<Rota> {
+    const { data, error } = await supabase
+      .from('rotas')
+      .update({ visivel_na_busca: visivel })
+      .eq('id', id)
+      .eq('motorista_id', motoristaId)
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, visivel_na_busca')
+      .single();
+
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'Erro ao atualizar visibilidade da rota na busca.'));
+    }
     return data as Rota;
   }
 
@@ -469,16 +488,35 @@ export class VanKidsService {
     return (data ?? []) as unknown as Vinculo[];
   }
 
-  async updateVinculoStatus(vinculoId: string, status: StatusVinculo): Promise<Vinculo> {
+  async updateVinculoStatus(
+    vinculoId: string,
+    status: StatusVinculo,
+    paradaId?: string | null
+  ): Promise<Vinculo> {
+    const updatePayload: Record<string, unknown> = { status };
+    if (status === 'aprovado' && paradaId !== undefined) {
+      updatePayload['parada_id'] = paradaId || null;
+    }
+
     const { data, error } = await supabase
       .from('vinculos')
-      .update({ status })
+      .update(updatePayload)
       .eq('id', vinculoId)
       .select()
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar status do vínculo.'));
     return data as Vinculo;
+  }
+
+  async cancelarPedidoVinculo(vinculoId: string): Promise<void> {
+    const { error } = await supabase
+      .from('vinculos')
+      .delete()
+      .eq('id', vinculoId)
+      .eq('status', 'pendente');
+
+    if (error) throw new Error(formatRpcError(error, 'Erro ao cancelar pedido.'));
   }
 
   // ---------------- CRIANÇAS (Pai) ----------------
@@ -635,9 +673,36 @@ export class VanKidsService {
     });
 
     if (error) {
-      throw new Error(
-        formatSupabaseError(error, 'Código de convite inválido.')
-      );
+      throw new Error(formatRpcError(error, 'Código de convite inválido.'));
+    }
+  }
+
+  async buscarRotasPorEscola(escolaId: string): Promise<RotaBuscaResultado[]> {
+    const { data, error } = await supabase.rpc('buscar_rotas_por_escola', {
+      p_escola: escolaId,
+    });
+
+    if (error) {
+      throw new Error(formatRpcError(error, 'Não foi possível buscar rotas para esta escola.'));
+    }
+
+    return ((data ?? []) as unknown as RotaBuscaResultado[]).map((item) => ({
+      rota_id: item.rota_id,
+      rota_nome: item.rota_nome,
+      turno: item.turno,
+      motorista_nome: item.motorista_nome,
+      escolas: Array.isArray(item.escolas) ? item.escolas : [],
+    }));
+  }
+
+  async solicitarVaga(rotaId: string, criancaId: string): Promise<void> {
+    const { error } = await supabase.rpc('solicitar_vaga', {
+      p_rota: rotaId,
+      p_crianca_id: criancaId,
+    });
+
+    if (error) {
+      throw new Error(formatRpcError(error, 'Não foi possível solicitar vaga nesta rota.'));
     }
   }
 
@@ -858,6 +923,34 @@ export class VanKidsService {
           if (payload.new) {
             handler(payload.new as Rota);
           }
+        }
+      )
+      .subscribe();
+  }
+
+  subscribeVinculos(
+    channelName: string,
+    handler: (payload: {
+      eventType: string;
+      new: Partial<Vinculo>;
+      old: Partial<Vinculo>;
+    }) => void
+  ): RealtimeChannel {
+    return supabase
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'vinculos',
+        },
+        (payload) => {
+          handler({
+            eventType: payload.eventType,
+            new: (payload.new ?? {}) as Partial<Vinculo>,
+            old: (payload.old ?? {}) as Partial<Vinculo>,
+          });
         }
       )
       .subscribe();

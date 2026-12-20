@@ -64,8 +64,17 @@ export interface Rota {
   turno: 'manha' | 'tarde' | 'noite' | string;
   codigo_convite: string;
   ativa: boolean;
+  visivel_na_busca?: boolean;
   rota_escolas?: RotaEscola[];
   paradas?: Parada[];
+}
+
+export interface RotaBuscaResultado {
+  rota_id: string;
+  rota_nome: string;
+  turno: 'manha' | 'tarde' | 'noite' | string;
+  motorista_nome: string;
+  escolas: { id: string; nome: string }[];
 }
 
 export interface Crianca {
@@ -83,6 +92,7 @@ export interface Crianca {
 }
 
 export type StatusVinculo = 'pendente' | 'aprovado' | 'recusado';
+export type OrigemVinculo = 'codigo' | 'busca';
 
 export interface Vinculo {
   id: string;
@@ -90,6 +100,7 @@ export interface Vinculo {
   crianca_id: string;
   parada_id?: string | null;
   status: StatusVinculo;
+  origem?: OrigemVinculo | string | null;
   criancas?: Crianca | null;
   rotas?: Rota | null;
   paradas?: Parada | null;

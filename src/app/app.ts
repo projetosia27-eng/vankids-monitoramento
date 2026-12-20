@@ -1,6 +1,8 @@
-import { ChangeDetectionStrategy, Component, inject } from '@angular/core';
+import { ChangeDetectionStrategy, Component, OnInit, PLATFORM_ID, inject } from '@angular/core';
+import { isPlatformBrowser } from '@angular/common';
 import { MatIconModule } from '@angular/material/icon';
 import { AuthService } from './auth.service';
+import { VanKidsService } from './vankids.service';
 import { Navbar } from './components/navbar/navbar';
 import { LoginComponent } from './components/login/login';
 import { DriverDashboardComponent } from './components/driver-dashboard/driver-dashboard';
@@ -102,8 +104,19 @@ import { VanMascotComponent } from './components/van-mascot/van-mascot';
   `,
   styleUrl: './app.css',
 })
-export class App {
+export class App implements OnInit {
   auth = inject(AuthService);
+  private vanKids = inject(VanKidsService);
+  private platformId = inject(PLATFORM_ID);
+
+  ngOnInit(): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+    const params = new URLSearchParams(window.location.search);
+    const codigo = params.get('codigo')?.trim().toUpperCase();
+    if (codigo) {
+      this.vanKids.pendingInviteCode.set(codigo);
+    }
+  }
 
   async retryPerfil(): Promise<void> {
     const userId = this.auth.authUser()?.id;

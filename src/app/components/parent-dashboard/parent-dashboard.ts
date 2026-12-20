@@ -21,6 +21,7 @@ import {
   Posicao,
   Presenca,
   Rota,
+  RotaBuscaResultado,
   StatusPresenca,
   Vinculo,
 } from '../../models/vankids.models';
@@ -360,6 +361,16 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                           </button>
                         }
                       </div>
+                    } @else if (v.status === 'pendente') {
+                      <button
+                        type="button"
+                        [disabled]="cancelingVinculoId() === v.id"
+                        (click)="cancelarPedido(v.id)"
+                        class="btn-tactile w-full min-h-[48px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-red-50 dark:hover:bg-red-950/30 disabled:opacity-60 text-slate-700 dark:text-slate-200 hover:text-red-700 dark:hover:text-red-300 font-bold text-sm flex items-center justify-center gap-2"
+                      >
+                        <mat-icon class="text-[18px]">cancel</mat-icon>
+                        <span>{{ cancelingVinculoId() === v.id ? 'Cancelando...' : 'Cancelar pedido' }}</span>
+                      </button>
                     }
                   </div>
                 }
@@ -709,112 +720,241 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
               }
             </div>
 
-            <!-- ENTRAR NA ROTA POR CONVITE -->
+            <!-- ENTRAR NA ROTA (POR CONVITE OU BUSCA POR ESCOLA) -->
             <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-6 space-y-5 shadow-sm">
               <div class="space-y-1">
                 <h2 class="font-display text-xl font-extrabold text-[#1E293B] dark:text-slate-50">
-                  Entrar em uma rota
+                  {{ joinMode() === 'codigo' ? 'Entrar em uma rota' : 'Buscar motorista pela escola' }}
                 </h2>
                 <p class="text-xs text-slate-500 dark:text-slate-400">
-                  Digite o código de convite do motorista, escolha a criança e o ponto de embarque.
+                  @if (joinMode() === 'codigo') {
+                    Digite o código de convite do motorista, escolha a criança e o ponto de embarque.
+                  } @else {
+                    Escolha seu filho e a escola para encontrar motoristas disponíveis e solicitar vaga.
+                  }
                 </p>
               </div>
 
-              <form [formGroup]="conviteForm" (ngSubmit)="entrarPorConvite()" class="space-y-3.5">
-                <div>
-                  <label for="convite-crianca" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
-                    Criança
-                  </label>
-                  <select
-                    id="convite-crianca"
-                    formControlName="crianca_id"
-                    class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
-                  >
-                    <option value="">Selecione a criança...</option>
-                    @for (c of criancas(); track c.id) {
-                      <option [value]="c.id">{{ c.nome }}</option>
-                    }
-                  </select>
-                </div>
+              @if (joinMode() === 'codigo') {
+                <form [formGroup]="conviteForm" (ngSubmit)="entrarPorConvite()" class="space-y-3.5">
+                  <div>
+                    <label for="convite-crianca" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      Criança
+                    </label>
+                    <select
+                      id="convite-crianca"
+                      formControlName="crianca_id"
+                      class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                    >
+                      <option value="">Selecione a criança...</option>
+                      @for (c of criancas(); track c.id) {
+                        <option [value]="c.id">{{ c.nome }}</option>
+                      }
+                    </select>
+                  </div>
 
-                <div>
-                  <label for="convite-codigo" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
-                    Código de convite
-                  </label>
-                  <div class="flex gap-2">
-                    <input
-                      id="convite-codigo"
-                      type="text"
-                      formControlName="codigo"
-                      placeholder="Ex.: VAN123"
-                      class="flex-1 min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm font-mono uppercase text-[#1E293B] dark:text-slate-100"
-                    />
+                  <div>
+                    <label for="convite-codigo" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      Código de convite
+                    </label>
+                    <div class="flex gap-2">
+                      <input
+                        id="convite-codigo"
+                        type="text"
+                        formControlName="codigo"
+                        placeholder="Ex.: VAN123"
+                        class="flex-1 min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm font-mono uppercase text-[#1E293B] dark:text-slate-100"
+                      />
+                      <button
+                        type="button"
+                        (click)="buscarParadasConvite()"
+                        [disabled]="searchingRota()"
+                        class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-[#1E293B] dark:text-slate-100 whitespace-nowrap"
+                      >
+                        {{ searchingRota() ? 'Buscando...' : 'Ver paradas' }}
+                      </button>
+                    </div>
                     <button
                       type="button"
-                      (click)="buscarParadasConvite()"
-                      [disabled]="searchingRota()"
-                      class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-xs font-bold text-[#1E293B] dark:text-slate-100 whitespace-nowrap"
+                      (click)="openSchoolSearchMode()"
+                      class="mt-2 inline-flex items-center gap-1 text-xs font-bold text-[#3B82F6] hover:underline"
                     >
-                      {{ searchingRota() ? 'Buscando...' : 'Ver paradas' }}
+                      <mat-icon class="text-[16px]">search</mat-icon>
+                      <span>Não tenho o código</span>
                     </button>
                   </div>
-                </div>
 
-                @if (previewRotaConvite(); as prevRota) {
-                  <div class="rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 p-3.5 text-xs space-y-1">
-                    <div class="font-bold text-blue-900 dark:text-blue-100">
-                      {{ prevRota.nome }}
+                  @if (previewRotaConvite(); as prevRota) {
+                    <div class="rounded-2xl bg-blue-50 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 p-3.5 text-xs space-y-1">
+                      <div class="font-bold text-blue-900 dark:text-blue-100">
+                        {{ prevRota.nome }}
+                      </div>
+                      @let prevEscolas = getEscolasDaRota(prevRota);
+                      @if (prevEscolas.length > 0) {
+                        <div class="text-blue-700 dark:text-blue-300 space-y-0.5">
+                          @for (esc of prevEscolas; track esc.id; let idx = $index) {
+                            <div>
+                              @if (prevEscolas.length > 1) {
+                                <span>Escola {{ idx + 1 }}: </span>
+                              } @else {
+                                <span>Escola: </span>
+                              }
+                              <span>{{ esc.nome }}</span>
+                              @if (esc.bairros?.nome) {
+                                <span> · {{ esc.bairros?.nome }}</span>
+                              }
+                            </div>
+                          }
+                        </div>
+                      }
                     </div>
-                    @let prevEscolas = getEscolasDaRota(prevRota);
-                    @if (prevEscolas.length > 0) {
-                      <div class="text-blue-700 dark:text-blue-300 space-y-0.5">
-                        @for (esc of prevEscolas; track esc.id; let idx = $index) {
-                          <div>
-                            @if (prevEscolas.length > 1) {
-                              <span>Escola {{ idx + 1 }}: </span>
-                            } @else {
-                              <span>Escola: </span>
+                  }
+
+                  @if (paradasConvite().length > 0) {
+                    <div>
+                      <label for="convite-parada" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
+                        Ponto de embarque
+                      </label>
+                      <select
+                        id="convite-parada"
+                        formControlName="parada_id"
+                        class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                      >
+                        <option value="">Selecione a parada...</option>
+                        @for (p of paradasConvite(); track p.id) {
+                          <option [value]="p.id">
+                            {{ p.ordem }}. {{ p.nome }}@if (p.bairros?.nome) { — {{ p.bairros?.nome }} }
+                          </option>
+                        }
+                      </select>
+                    </div>
+                  }
+
+                  <button
+                    type="submit"
+                    [disabled]="joiningRoute() || criancas().length === 0"
+                    class="btn-tactile w-full min-h-[50px] rounded-2xl bg-[#3B82F6] hover:bg-blue-600 disabled:opacity-60 text-white font-extrabold text-sm flex items-center justify-center gap-2"
+                  >
+                    <mat-icon class="text-[19px]">send</mat-icon>
+                    <span>{{ joiningRoute() ? 'Enviando...' : 'Solicitar entrada na rota' }}</span>
+                  </button>
+                </form>
+              } @else {
+                <div class="space-y-4">
+                  <button
+                    type="button"
+                    (click)="joinMode.set('codigo')"
+                    class="inline-flex items-center gap-1 text-xs font-bold text-[#3B82F6] hover:underline"
+                  >
+                    <mat-icon class="text-[16px]">arrow_back</mat-icon>
+                    <span>Voltar para código de convite</span>
+                  </button>
+
+                  @if (criancas().length === 0) {
+                    <div class="rounded-2xl bg-[#FFFBEB]/70 dark:bg-slate-800/60 border border-amber-200/70 dark:border-slate-700 p-4 text-xs text-slate-600 dark:text-slate-300">
+                      Cadastre primeiro seu filho ao lado para poder solicitar vaga em uma rota.
+                    </div>
+                  } @else {
+                    @if (criancas().length > 1) {
+                      <div>
+                        <label for="busca-crianca" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
+                          Para qual filho?
+                        </label>
+                        <select
+                          id="busca-crianca"
+                          [value]="searchCriancaId()"
+                          (change)="onSearchCriancaChange($event)"
+                          class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                        >
+                          <option value="">Selecione a criança...</option>
+                          @for (c of criancas(); track c.id) {
+                            <option [value]="c.id">{{ c.nome }}</option>
+                          }
+                        </select>
+                      </div>
+                    }
+
+                    <app-seletor-de-escola
+                      inputId="busca-escola-rota"
+                      label="Escola do filho"
+                      placeholder="Buscar escola em Caieiras..."
+                      [value]="searchEscolaId()"
+                      [displayFallback]="searchEscolaNome()"
+                      (valueChange)="onSearchEscolaChange($event)"
+                    />
+
+                    @if (searchErrorMsg()) {
+                      <div class="rounded-2xl bg-[#FF6B6B]/15 border border-[#FF6B6B]/30 p-3.5 text-xs font-semibold text-red-700 dark:text-red-300">
+                        {{ searchErrorMsg() }}
+                      </div>
+                    }
+
+                    <button
+                      type="button"
+                      [disabled]="searchingBySchool() || !searchEscolaId()"
+                      (click)="buscarRotasPorEscola()"
+                      class="btn-tactile w-full min-h-[48px] rounded-2xl bg-[#FFC83D] hover:bg-amber-400 disabled:opacity-60 text-[#1E293B] font-extrabold text-sm flex items-center justify-center gap-2"
+                    >
+                      <mat-icon class="text-[19px]">search</mat-icon>
+                      <span>{{ searchingBySchool() ? 'Buscando motoristas...' : 'Buscar motoristas' }}</span>
+                    </button>
+
+                    @if (searchingBySchool()) {
+                      <div class="space-y-3">
+                        <div class="h-28 rounded-2xl bg-amber-100/60 dark:bg-slate-800 animate-pulse"></div>
+                        <div class="h-28 rounded-2xl bg-amber-100/60 dark:bg-slate-800 animate-pulse"></div>
+                      </div>
+                    } @else if (hasSearchedBySchool() && searchResults().length === 0) {
+                      <div class="rounded-2xl bg-[#FFFBEB]/70 dark:bg-slate-800/50 border border-amber-200/70 dark:border-slate-700 p-6 text-center space-y-2">
+                        <app-van-mascot sizeClass="w-24 h-16 mx-auto" />
+                        <p class="text-sm font-bold text-[#1E293B] dark:text-slate-100">
+                          Nenhum motorista disponível para esta escola. Peça o código ao motorista.
+                        </p>
+                      </div>
+                    } @else if (searchResults().length > 0) {
+                      <div class="space-y-3">
+                        @for (res of searchResults(); track res.rota_id) {
+                          <div class="rounded-2xl bg-[#FFFBEB]/70 dark:bg-slate-800/60 border border-amber-200/70 dark:border-slate-700 p-4 space-y-3">
+                            <div class="flex items-start justify-between gap-3">
+                              <div class="min-w-0 space-y-1">
+                                <div class="font-display font-bold text-base text-[#1E293B] dark:text-slate-50 truncate">
+                                  {{ res.motorista_nome }}
+                                </div>
+                                <div class="text-xs text-slate-600 dark:text-slate-300 truncate">
+                                  {{ res.rota_nome }}
+                                </div>
+                              </div>
+                              <span class="px-2.5 py-1 rounded-full text-[11px] font-bold bg-[#3B82F6]/15 text-[#3B82F6] dark:text-blue-300 shrink-0">
+                                {{ formatTurno(res.turno) }}
+                              </span>
+                            </div>
+
+                            @if (res.escolas.length > 0) {
+                              <div class="flex flex-wrap gap-1.5">
+                                @for (esc of res.escolas; track esc.id) {
+                                  <span class="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300">
+                                    {{ esc.nome }}
+                                  </span>
+                                }
+                              </div>
                             }
-                            <span>{{ esc.nome }}</span>
-                            @if (esc.bairros?.nome) {
-                              <span> · {{ esc.bairros?.nome }}</span>
-                            }
+
+                            <button
+                              type="button"
+                              [disabled]="requestingVagaRotaId() === res.rota_id || !searchCriancaId()"
+                              (click)="solicitarVaga(res.rota_id)"
+                              class="btn-tactile w-full min-h-[48px] px-4 rounded-2xl bg-[#3B82F6] hover:bg-blue-600 disabled:opacity-60 text-white font-bold text-sm flex items-center justify-center gap-2"
+                            >
+                              <mat-icon class="text-[18px]">person_add</mat-icon>
+                              <span>{{ requestingVagaRotaId() === res.rota_id ? 'Enviando pedido...' : 'Solicitar vaga' }}</span>
+                            </button>
                           </div>
                         }
                       </div>
                     }
-                  </div>
-                }
-
-                @if (paradasConvite().length > 0) {
-                  <div>
-                    <label for="convite-parada" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
-                      Ponto de embarque
-                    </label>
-                    <select
-                      id="convite-parada"
-                      formControlName="parada_id"
-                      class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
-                    >
-                      <option value="">Selecione a parada...</option>
-                      @for (p of paradasConvite(); track p.id) {
-                        <option [value]="p.id">
-                          {{ p.ordem }}. {{ p.nome }}@if (p.bairros?.nome) { — {{ p.bairros?.nome }} }
-                        </option>
-                      }
-                    </select>
-                  </div>
-                }
-
-                <button
-                  type="submit"
-                  [disabled]="joiningRoute() || criancas().length === 0"
-                  class="btn-tactile w-full min-h-[50px] rounded-2xl bg-[#3B82F6] hover:bg-blue-600 disabled:opacity-60 text-white font-extrabold text-sm flex items-center justify-center gap-2"
-                >
-                  <mat-icon class="text-[19px]">send</mat-icon>
-                  <span>{{ joiningRoute() ? 'Enviando...' : 'Solicitar entrada na rota' }}</span>
-                </button>
-              </form>
+                  }
+                </div>
+              }
             </div>
           </section>
         }
@@ -960,6 +1100,18 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
   public previewRotaConvite = signal<Rota | null>(null);
   public paradasConvite = signal<Parada[]>([]);
 
+  // Plan B: "Não tenho o código" (school-based route search)
+  public joinMode = signal<'codigo' | 'busca'>('codigo');
+  public searchCriancaId = signal<string>('');
+  public searchEscolaId = signal<string>('');
+  public searchEscolaNome = signal<string>('');
+  public searchingBySchool = signal<boolean>(false);
+  public hasSearchedBySchool = signal<boolean>(false);
+  public searchResults = signal<RotaBuscaResultado[]>([]);
+  public searchErrorMsg = signal<string | null>(null);
+  public requestingVagaRotaId = signal<string | null>(null);
+  public cancelingVinculoId = signal<string | null>(null);
+
   public trackedVinculoId = signal<string>('');
 
   public firstName = computed(() => {
@@ -1015,11 +1167,19 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
   private activeSubscribedRotaId: string | null = null;
   private presencasChannel: RealtimeChannel | null = null;
   private rotasChannel: RealtimeChannel | null = null;
+  private vinculosChannel: RealtimeChannel | null = null;
   private toastTimeout: ReturnType<typeof setTimeout> | null = null;
   private confettiTimeout: ReturnType<typeof setTimeout> | null = null;
   private touchStartY = 0;
 
   async ngOnInit(): Promise<void> {
+    const pendingCode = this.vanKids.pendingInviteCode();
+    if (pendingCode) {
+      this.conviteForm.patchValue({ codigo: pendingCode });
+      this.activeTab.set('criancas');
+      this.joinMode.set('codigo');
+      this.vanKids.pendingInviteCode.set('');
+    }
     await this.loadAll();
     this.subscribeRealtimeChanges();
   }
@@ -1030,6 +1190,8 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     this.presencasChannel = null;
     this.vanKids.removeChannel(this.rotasChannel);
     this.rotasChannel = null;
+    this.vanKids.removeChannel(this.vinculosChannel);
+    this.vinculosChannel = null;
     if (this.toastTimeout) clearTimeout(this.toastTimeout);
     if (this.confettiTimeout) clearTimeout(this.confettiTimeout);
   }
@@ -1102,7 +1264,7 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
   ): { label: string; icon: string; time: string; bgClass: string } {
     if (vinculo.status === 'pendente') {
       return {
-        label: 'Aguardando aprovação do motorista',
+        label: 'Aguardando aprovação',
         icon: 'hourglass_top',
         time: '',
         bgClass: 'bg-[#FFC83D]/25 text-[#1E293B] dark:text-amber-200',
@@ -1363,6 +1525,44 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
         void this.syncMapSubscription();
       }
     });
+
+    this.vinculosChannel = this.vanKids.subscribeVinculos(
+      'parent-vinculos-' + userId,
+      (payload) => {
+        const affectedChildId = payload.new.crianca_id || payload.old.crianca_id;
+        const affectedVinculoId = payload.new.id || payload.old.id;
+        const isMyChild =
+          (affectedChildId && this.criancas().some((c) => c.id === affectedChildId)) ||
+          (affectedVinculoId && this.vinculos().some((v) => v.id === affectedVinculoId));
+
+        if (!isMyChild) return;
+
+        if (payload.eventType === 'UPDATE' && payload.new.status) {
+          if (payload.new.status === 'aprovado') {
+            this.showToast('Seu pedido foi aprovado pelo motorista!');
+          } else if (payload.new.status === 'recusado') {
+            this.showToast('O motorista recusou a solicitação.');
+          }
+        }
+        void this.refreshVinculos();
+      }
+    );
+  }
+
+  private async refreshVinculos(): Promise<void> {
+    const childIds = this.criancas().map((c) => c.id);
+    if (childIds.length === 0) return;
+    try {
+      const updated = await this.vanKids.getVinculosDoPai(childIds);
+      this.vinculos.set(updated);
+      const firstApproved = updated.find((v) => v.status === 'aprovado');
+      if (firstApproved && !this.trackedVinculoId()) {
+        this.trackedVinculoId.set(firstApproved.id);
+      }
+      await this.syncMapSubscription();
+    } catch {
+      // Ignore silent realtime refresh errors
+    }
   }
 
   async marcarFalta(criancaId: string, rotaId: string, status: 'faltou' | 'vai'): Promise<void> {
@@ -1557,6 +1757,132 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
       this.errorMsg.set(formatSupabaseError(err));
     } finally {
       this.joiningRoute.set(false);
+    }
+  }
+
+  // ---------------- BUSCAR POR ESCOLA ("Não tenho o código") ----------------
+  formatTurno(turno?: string | null): string {
+    switch ((turno || '').toLowerCase()) {
+      case 'manha':
+        return 'Manhã';
+      case 'tarde':
+        return 'Tarde';
+      case 'noite':
+        return 'Noite';
+      default:
+        return turno || 'Turno';
+    }
+  }
+
+  openSchoolSearchMode(): void {
+    this.joinMode.set('busca');
+    this.searchErrorMsg.set(null);
+    this.hasSearchedBySchool.set(false);
+    this.searchResults.set([]);
+
+    const currentCriancaId =
+      this.conviteForm.controls.crianca_id.value ||
+      (this.criancas().length === 1 ? this.criancas()[0].id : this.criancas()[0]?.id || '');
+
+    this.searchCriancaId.set(currentCriancaId);
+    const child = this.criancas().find((c) => c.id === currentCriancaId);
+    this.searchEscolaId.set(child?.escola_id || '');
+    this.searchEscolaNome.set(child?.escolas?.nome || '');
+
+    if (child?.escola_id) {
+      void this.buscarRotasPorEscola();
+    }
+  }
+
+  onSearchCriancaChange(event: Event): void {
+    const target = event.target as HTMLSelectElement | null;
+    const criancaId = target?.value ?? '';
+    this.searchCriancaId.set(criancaId);
+    this.searchErrorMsg.set(null);
+
+    const child = this.criancas().find((c) => c.id === criancaId);
+    if (child?.escola_id) {
+      this.searchEscolaId.set(child.escola_id);
+      this.searchEscolaNome.set(child.escolas?.nome || '');
+      void this.buscarRotasPorEscola();
+    }
+  }
+
+  onSearchEscolaChange(escolaId: string): void {
+    this.searchEscolaId.set(escolaId);
+    this.searchErrorMsg.set(null);
+    this.hasSearchedBySchool.set(false);
+    this.searchResults.set([]);
+    if (escolaId) {
+      void this.buscarRotasPorEscola();
+    }
+  }
+
+  async buscarRotasPorEscola(): Promise<void> {
+    const escolaId = this.searchEscolaId();
+    if (!escolaId) {
+      this.searchErrorMsg.set('Selecione uma escola para buscar motoristas.');
+      return;
+    }
+
+    this.searchingBySchool.set(true);
+    this.searchErrorMsg.set(null);
+    this.hasSearchedBySchool.set(false);
+
+    try {
+      const results = await this.vanKids.buscarRotasPorEscola(escolaId);
+      this.searchResults.set(results);
+      this.hasSearchedBySchool.set(true);
+    } catch (err) {
+      const msg = (err as Error)?.message || 'Não foi possível buscar rotas para esta escola.';
+      this.searchErrorMsg.set(msg);
+      this.errorMsg.set(msg);
+      this.searchResults.set([]);
+    } finally {
+      this.searchingBySchool.set(false);
+    }
+  }
+
+  async solicitarVaga(rotaId: string): Promise<void> {
+    const criancaId = this.searchCriancaId() || (this.criancas().length === 1 ? this.criancas()[0].id : '');
+    if (!criancaId) {
+      this.searchErrorMsg.set('Selecione qual filho deseja solicitar vaga.');
+      return;
+    }
+
+    this.requestingVagaRotaId.set(rotaId);
+    this.searchErrorMsg.set(null);
+    this.errorMsg.set(null);
+
+    try {
+      await this.vanKids.solicitarVaga(rotaId, criancaId);
+      this.joinMode.set('codigo');
+      this.hasSearchedBySchool.set(false);
+      this.searchResults.set([]);
+      await this.loadAll();
+      this.showToast('Pedido enviado! Aguarde a aprovação do motorista');
+      this.activeTab.set('inicio');
+    } catch (err) {
+      const msg = (err as Error)?.message || 'Não foi possível solicitar vaga nesta rota.';
+      this.searchErrorMsg.set(msg);
+      this.errorMsg.set(msg);
+    } finally {
+      this.requestingVagaRotaId.set(null);
+    }
+  }
+
+  async cancelarPedido(vinculoId: string): Promise<void> {
+    this.cancelingVinculoId.set(vinculoId);
+    this.errorMsg.set(null);
+
+    try {
+      await this.vanKids.cancelarPedidoVinculo(vinculoId);
+      this.vinculos.update((list) => list.filter((v) => v.id !== vinculoId));
+      this.showToast('Pedido cancelado.');
+    } catch (err) {
+      this.errorMsg.set((err as Error)?.message || 'Erro ao cancelar pedido.');
+    } finally {
+      this.cancelingVinculoId.set(null);
     }
   }
 }
