@@ -15,6 +15,7 @@ import { RealtimeChannel } from '@supabase/supabase-js';
 import { AuthService } from '../../auth.service';
 import { VanKidsService } from '../../vankids.service';
 import {
+  Aviso,
   Crianca,
   Escola,
   Parada,
@@ -33,6 +34,12 @@ import {
   getTodayDisplayDate,
   getTodayIsoDate,
 } from '../../utils/error-messages';
+import { MINUTOS_SEM_SINAL } from '../../constants/vankids.constants';
+import {
+  playSoundAndVibrate,
+  showBackgroundNotification,
+  unlockAlertsAndNotifications,
+} from '../../utils/sound';
 import { MapComponent } from '../map/map';
 import { VanMascotComponent } from '../van-mascot/van-mascot';
 import { ConfettiComponent } from '../confetti/confetti';
@@ -84,6 +91,64 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
           >
             <mat-icon class="text-[18px]">close</mat-icon>
           </button>
+        </div>
+      }
+
+      <!-- Live Notice ("Aviso") Top Banner -->
+      @if (activeAvisoBanner(); as banner) {
+        <div
+          class="rounded-[24px] p-4 flex items-start justify-between gap-3 shadow-md animate-view-enter border"
+          [class]="banner.className"
+        >
+          <div class="flex items-start gap-2.5 min-w-0">
+            <mat-icon class="text-[22px] shrink-0 mt-0.5">{{ banner.icon }}</mat-icon>
+            <div class="min-w-0">
+              <div class="font-display font-extrabold text-sm sm:text-base">{{ banner.text }}</div>
+              @if (banner.time) {
+                <div class="text-xs opacity-85 tabular-nums mt-0.5">{{ banner.time }}</div>
+              }
+            </div>
+          </div>
+          <button type="button" (click)="activeAvisoBanner.set(null)" class="p-1 opacity-80 hover:opacity-100">
+            <mat-icon class="text-[18px]">close</mat-icon>
+          </button>
+        </div>
+      }
+
+      <!-- Sound & Browser Notification Unlock Button -->
+      @if (!alertsSoundEnabled() && approvedVinculos().length > 0) {
+        <div class="rounded-[24px] bg-white dark:bg-slate-900 border border-amber-200/70 dark:border-slate-800 px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-xs">
+          <div class="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <mat-icon class="text-[18px] text-[#3B82F6] shrink-0">notifications_active</mat-icon>
+            <span>Receba som e aviso quando a van embarcar ou se aproximar.</span>
+          </div>
+          <button
+            type="button"
+            (click)="ativarAlertasSonoros()"
+            class="btn-tactile min-h-[40px] px-4 rounded-xl bg-[#3B82F6] hover:bg-blue-600 text-white font-bold text-xs flex items-center gap-1.5"
+          >
+            <mat-icon class="text-[16px]">volume_up</mat-icon>
+            <span>Ativar alertas sonoros</span>
+          </button>
+        </div>
+      }
+
+      <!-- No-Signal Warning Banner (Active Route > MINUTOS_SEM_SINAL) -->
+      @if (noSignalAlert(); as sig) {
+        <div class="rounded-[24px] bg-amber-400/30 border border-amber-500/50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-[#1E293B] dark:text-amber-100">
+          <div class="flex items-center gap-2.5 text-xs sm:text-sm font-bold">
+            <mat-icon class="text-[22px] text-amber-700 dark:text-[#FFC83D] shrink-0">signal_wifi_off</mat-icon>
+            <span>Sem sinal da van desde {{ sig.sinceTime }}. Mostrando a última posição conhecida.</span>
+          </div>
+          @if (sig.driverPhone) {
+            <a
+              [href]="'tel:' + sig.driverPhone"
+              class="btn-tactile min-h-[42px] px-4 rounded-xl bg-[#1E293B] text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 shrink-0"
+            >
+              <mat-icon class="text-[16px]">call</mat-icon>
+              <span>Ligar para o motorista</span>
+            </a>
+          }
         </div>
       }
 
@@ -329,6 +394,7 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                     }
 
                     @if (v.status === 'aprovado') {
+                      @let lockedAfterBoarding = isChildAlreadyBoarded(presenca);
                       <div class="grid grid-cols-2 gap-3">
                         <button
                           type="button"
@@ -339,7 +405,16 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                           <span>Ver no mapa</span>
                         </button>
 
-                        @if (presenca?.status === 'faltou') {
+                        @if (lockedAfterBoarding) {
+                          <button
+                            type="button"
+                            disabled
+                            class="min-h-[48px] px-4 rounded-2xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-bold text-sm flex items-center justify-center gap-1.5 cursor-not-allowed"
+                          >
+                            <mat-icon class="text-[18px]">lock</mat-icon>
+                            <span>{{ getLockedAbsenceLabel(presenca) }}</span>
+                          </button>
+                        } @else if (presenca?.status === 'faltou') {
                           <button
                             type="button"
                             (click)="marcarFalta(v.crianca_id, v.rota_id, 'vai')"
@@ -347,18 +422,54 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                             class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-100 font-bold text-sm flex items-center justify-center gap-1.5"
                           >
                             <mat-icon class="text-[18px]">undo</mat-icon>
-                            <span>Cancelar falta</span>
+                            <span>Desfazer falta</span>
                           </button>
                         } @else {
                           <button
                             type="button"
-                            (click)="marcarFalta(v.crianca_id, v.rota_id, 'faltou')"
+                            (click)="openAbsenceModal(v)"
                             [disabled]="togglingAbsenceId() === v.crianca_id"
                             class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#FF6B6B]/15 hover:bg-[#FF6B6B]/25 text-red-700 dark:text-red-300 font-bold text-sm flex items-center justify-center gap-1.5"
                           >
                             <mat-icon class="text-[18px]">event_busy</mat-icon>
-                            <span>Não vai hoje</span>
+                            <span>Meu filho não vai hoje</span>
                           </button>
+                        }
+                      </div>
+
+                      @if (lockedAfterBoarding) {
+                        <div class="rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                          <span class="font-semibold">Para qualquer imprevisto, ligue para o motorista</span>
+                          @if (getDriverPhone(v.rotas?.motorista_id); as phone) {
+                            <a
+                              [href]="'tel:' + phone"
+                              class="btn-tactile inline-flex min-h-[36px] px-3 rounded-xl bg-[#1E293B] text-white font-bold text-xs items-center gap-1.5 shrink-0"
+                            >
+                              <mat-icon class="text-[15px]">call</mat-icon>
+                              <span>Ligar para o motorista</span>
+                            </a>
+                          }
+                        </div>
+                      }
+
+                      <!-- Child Today Timeline (Avisos) -->
+                      @let timelineAvisos = getAvisosDoFilho(v);
+                      <div class="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-2">
+                        <div class="text-xs font-bold text-slate-500 dark:text-slate-400">Linha do tempo de hoje</div>
+                        @if (timelineAvisos.length === 0) {
+                          <p class="text-xs text-slate-400 dark:text-slate-500">Nenhum aviso registrado hoje.</p>
+                        } @else {
+                          <div class="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                            @for (av of timelineAvisos; track av.id || (av.criado_em || '') + av.tipo) {
+                              <div class="flex items-start justify-between gap-2 text-xs">
+                                <div class="flex items-start gap-2 min-w-0">
+                                  <mat-icon class="text-[15px] shrink-0 mt-0.5" [class]="getAvisoIconClass(av.tipo)">{{ getAvisoIcon(av.tipo) }}</mat-icon>
+                                  <span class="text-[#1E293B] dark:text-slate-200">{{ formatAvisoText(av, v.criancas?.nome) }}</span>
+                                </div>
+                                <span class="text-[11px] font-semibold text-slate-400 tabular-nums shrink-0">{{ formatTime(av.criado_em) }}</span>
+                              </div>
+                            }
+                          </div>
                         }
                       </div>
                     } @else if (v.status === 'pendente') {
@@ -443,19 +554,44 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                 <!-- Floating "Meu filho não vai hoje" button -->
                 @if (trackedVinculo(); as tv) {
                   @let presencaTv = getPresenca(tv.crianca_id, tv.rota_id);
-                  <button
-                    type="button"
-                    (click)="marcarFalta(tv.crianca_id, tv.rota_id, presencaTv?.status === 'faltou' ? 'vai' : 'faltou')"
-                    [disabled]="togglingAbsenceId() === tv.crianca_id"
-                    class="btn-tactile absolute top-3 right-3 z-20 min-h-[48px] px-4 rounded-2xl shadow-lg font-bold text-xs sm:text-sm flex items-center gap-2"
-                    [class.bg-[#FF6B6B]]="presencaTv?.status !== 'faltou'"
-                    [class.text-white]="presencaTv?.status !== 'faltou'"
-                    [class.bg-white]="presencaTv?.status === 'faltou'"
-                    [class.text-[#1E293B]]="presencaTv?.status === 'faltou'"
-                  >
-                    <mat-icon class="text-[19px]">{{ presencaTv?.status === 'faltou' ? 'undo' : 'event_busy' }}</mat-icon>
-                    <span>{{ presencaTv?.status === 'faltou' ? 'Cancelar falta' : 'Meu filho não vai hoje' }}</span>
-                  </button>
+                  @if (isChildAlreadyBoarded(presencaTv)) {
+                    <div class="absolute top-3 right-3 z-20 max-w-[260px] rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 p-2.5 shadow-lg space-y-1.5">
+                      <button
+                        type="button"
+                        disabled
+                        class="w-full min-h-[40px] px-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-bold text-xs flex items-center justify-center gap-1.5 cursor-not-allowed"
+                      >
+                        <mat-icon class="text-[17px]">lock</mat-icon>
+                        <span>{{ getLockedAbsenceLabel(presencaTv) }}</span>
+                      </button>
+                      <p class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 leading-snug">
+                        Para qualquer imprevisto, ligue para o motorista
+                      </p>
+                      @if (getDriverPhone(tv.rotas?.motorista_id); as phone) {
+                        <a
+                          [href]="'tel:' + phone"
+                          class="btn-tactile w-full min-h-[36px] px-3 rounded-xl bg-[#1E293B] text-white font-bold text-xs flex items-center justify-center gap-1.5"
+                        >
+                          <mat-icon class="text-[15px]">call</mat-icon>
+                          <span>Ligar para o motorista</span>
+                        </a>
+                      }
+                    </div>
+                  } @else {
+                    <button
+                      type="button"
+                      (click)="presencaTv?.status === 'faltou' ? marcarFalta(tv.crianca_id, tv.rota_id, 'vai') : openAbsenceModal(tv)"
+                      [disabled]="togglingAbsenceId() === tv.crianca_id"
+                      class="btn-tactile absolute top-3 right-3 z-20 min-h-[48px] px-4 rounded-2xl shadow-lg font-bold text-xs sm:text-sm flex items-center gap-2"
+                      [class.bg-[#FF6B6B]]="presencaTv?.status !== 'faltou'"
+                      [class.text-white]="presencaTv?.status !== 'faltou'"
+                      [class.bg-white]="presencaTv?.status === 'faltou'"
+                      [class.text-[#1E293B]]="presencaTv?.status === 'faltou'"
+                    >
+                      <mat-icon class="text-[19px]">{{ presencaTv?.status === 'faltou' ? 'undo' : 'event_busy' }}</mat-icon>
+                      <span>{{ presencaTv?.status === 'faltou' ? 'Desfazer falta' : 'Meu filho não vai hoje' }}</span>
+                    </button>
+                  }
                 }
 
                 <!-- Draggable Bottom Sheet with Trail Timeline -->
@@ -1017,6 +1153,69 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
         }
       }
 
+      <!-- Absence Observation Modal -->
+      @if (absenceModalVinculo(); as absV) {
+        <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 max-w-md w-full p-6 space-y-4 shadow-xl animate-view-enter">
+            <div class="flex items-center justify-between">
+              <h3 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50">
+                Avisar falta de {{ absV.criancas?.nome || 'filho' }}
+              </h3>
+              <button type="button" (click)="closeAbsenceModal()" class="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl text-slate-500">
+                <mat-icon>close</mat-icon>
+              </button>
+            </div>
+
+            @if (absV.rotas?.ativa) {
+              <div class="rounded-2xl bg-amber-400/25 border border-amber-500/40 p-3.5 text-xs font-semibold text-[#1E293B] dark:text-amber-100 space-y-2">
+                <p>A rota já começou. Ligue para o motorista para garantir que ele veja o aviso.</p>
+                @if (getDriverPhone(absV.rotas?.motorista_id); as phone) {
+                  <a
+                    [href]="'tel:' + phone"
+                    class="btn-tactile inline-flex min-h-[40px] px-4 rounded-xl bg-[#1E293B] text-white font-bold text-xs items-center gap-1.5"
+                  >
+                    <mat-icon class="text-[16px]">call</mat-icon>
+                    <span>Ligar para o motorista</span>
+                  </a>
+                }
+              </div>
+            }
+
+            <div>
+              <label for="falta-obs" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
+                Observação (opcional)
+              </label>
+              <textarea
+                id="falta-obs"
+                rows="3"
+                maxlength="200"
+                [formControl]="absenceObsControl"
+                placeholder="Ex.: Consulta médica hoje"
+                class="w-full p-3 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+              ></textarea>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                (click)="closeAbsenceModal()"
+                class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-100 font-bold text-sm"
+              >
+                Voltar
+              </button>
+              <button
+                type="button"
+                [disabled]="togglingAbsenceId() === absV.crianca_id"
+                (click)="confirmarFaltaComObservacao()"
+                class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#FF6B6B] hover:bg-red-500 disabled:opacity-60 text-white font-extrabold text-sm"
+              >
+                Confirmar falta
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
       <!-- Mobile 4-Tab Bottom Navigation Bar -->
       <nav class="md:hidden fixed bottom-0 left-0 right-0 z-40 h-16 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-amber-200/70 dark:border-slate-800 grid grid-cols-4">
         <button
@@ -1112,6 +1311,20 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
   public requestingVagaRotaId = signal<string | null>(null);
   public cancelingVinculoId = signal<string | null>(null);
 
+  // Realtime avisos, sound alerts, no-signal warning, absence observation modal
+  public activeAvisoBanner = signal<{
+    text: string;
+    icon: string;
+    time: string;
+    className: string;
+  } | null>(null);
+  public alertsSoundEnabled = signal<boolean>(false);
+  public noSignalAlert = signal<{ sinceTime: string; driverPhone: string | null } | null>(null);
+  public absenceModalVinculo = signal<Vinculo | null>(null);
+  public absenceObsControl = new FormControl('', { nonNullable: true });
+  public avisosHoje = signal<Aviso[]>([]);
+  public driverPhones = signal<Record<string, { nome: string; telefone: string | null }>>({});
+
   public trackedVinculoId = signal<string>('');
 
   public firstName = computed(() => {
@@ -1165,9 +1378,11 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
 
   private gpsChannel: RealtimeChannel | null = null;
   private activeSubscribedRotaId: string | null = null;
-  private presencasChannel: RealtimeChannel | null = null;
+  private presencasChannels = new Map<string, RealtimeChannel>();
   private rotasChannel: RealtimeChannel | null = null;
   private vinculosChannel: RealtimeChannel | null = null;
+  private avisosChannels = new Map<string, RealtimeChannel>();
+  private signalTimer: ReturnType<typeof setInterval> | null = null;
   private toastTimeout: ReturnType<typeof setTimeout> | null = null;
   private confettiTimeout: ReturnType<typeof setTimeout> | null = null;
   private touchStartY = 0;
@@ -1182,16 +1397,25 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     }
     await this.loadAll();
     this.subscribeRealtimeChanges();
+    if (isPlatformBrowser(this.platformId)) {
+      this.signalTimer = setInterval(() => {
+        this.checkSignalTimeout();
+      }, 30000);
+    }
   }
 
   ngOnDestroy(): void {
     this.cleanupGpsChannel();
-    this.vanKids.removeChannel(this.presencasChannel);
-    this.presencasChannel = null;
+    this.cleanupAvisosChannels();
+    this.cleanupPresencasChannels();
     this.vanKids.removeChannel(this.rotasChannel);
     this.rotasChannel = null;
     this.vanKids.removeChannel(this.vinculosChannel);
     this.vinculosChannel = null;
+    if (this.signalTimer) {
+      clearInterval(this.signalTimer);
+      this.signalTimer = null;
+    }
     if (this.toastTimeout) clearTimeout(this.toastTimeout);
     if (this.confettiTimeout) clearTimeout(this.confettiTimeout);
   }
@@ -1367,7 +1591,26 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
         this.trackedVinculoId.set(firstApproved.id);
       }
 
+      const approvedRouteIds = [
+        ...new Set(vinculos.filter((v) => v.status === 'aprovado').map((v) => v.rota_id)),
+      ];
+      const motoristaIds = [
+        ...new Set(
+          vinculos
+            .map((v) => v.rotas?.motorista_id)
+            .filter((id): id is string => Boolean(id))
+        ),
+      ];
+
+      await Promise.all([
+        this.loadAvisosHoje(approvedRouteIds),
+        this.loadDriverPhones(motoristaIds),
+      ]);
+
+      this.syncAvisosSubscriptions();
+      this.syncPresencasSubscriptions();
       await this.syncMapSubscription();
+      this.checkSignalTimeout();
     } catch (err) {
       this.errorMsg.set(formatSupabaseError(err, 'Erro ao carregar dados do responsável.'));
     } finally {
@@ -1433,6 +1676,7 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     if (!rotaId) {
       this.cleanupGpsChannel();
       this.currentVanPos.set(null);
+      this.checkSignalTimeout();
       return;
     }
 
@@ -1453,52 +1697,87 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
 
       this.gpsChannel = this.vanKids.subscribePosicoesRota(rotaId, (novaPos) => {
         this.currentVanPos.set(novaPos);
+        this.checkSignalTimeout();
       });
+    }
+    this.checkSignalTimeout();
+  }
 
-      this.subscribePresencasRota(rotaId);
+  private cleanupPresencasChannels(): void {
+    for (const channel of this.presencasChannels.values()) {
+      this.vanKids.removeChannel(channel);
+    }
+    this.presencasChannels.clear();
+  }
+
+  private syncPresencasSubscriptions(): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+
+    const approvedPairs = new Map<string, { rotaId: string; criancaId: string }>();
+    for (const v of this.approvedVinculos()) {
+      approvedPairs.set(`${v.rota_id}:${v.crianca_id}`, {
+        rotaId: v.rota_id,
+        criancaId: v.crianca_id,
+      });
+    }
+
+    for (const [key, channel] of this.presencasChannels.entries()) {
+      if (!approvedPairs.has(key)) {
+        this.vanKids.removeChannel(channel);
+        this.presencasChannels.delete(key);
+      }
+    }
+
+    for (const [key, pair] of approvedPairs.entries()) {
+      if (!this.presencasChannels.has(key)) {
+        const channel = this.vanKids.subscribePresencasCrianca(
+          `parent-presenca-${pair.rotaId}-${pair.criancaId}`,
+          pair.rotaId,
+          pair.criancaId,
+          (presenca) => this.handleRealtimePresenca(presenca)
+        );
+        this.presencasChannels.set(key, channel);
+      }
     }
   }
 
-  private subscribePresencasRota(rotaId: string): void {
-    if (this.presencasChannel) {
-      this.vanKids.removeChannel(this.presencasChannel);
-      this.presencasChannel = null;
+  private handleRealtimePresenca(presenca: Presenca): void {
+    if (presenca.data !== this.todayIso) return;
+
+    const prevStatus = this.getPresenca(presenca.crianca_id, presenca.rota_id)?.status;
+    if (presenca.status === 'chegou_escola' && prevStatus !== 'chegou_escola') {
+      this.triggerConfetti();
+      this.showToast('A van chegou na escola!');
     }
 
-    this.presencasChannel = this.vanKids.subscribePresencas(
-      'parent-presencas-' + rotaId,
-      (presenca) => {
-        const isMyChild = this.criancas().some((c) => c.id === presenca.crianca_id);
-        if (isMyChild && presenca.data === this.todayIso) {
-          if (presenca.status === 'chegou_escola') {
-            this.triggerConfetti();
-            this.showToast('A van chegou na escola!');
-          }
-          this.presencasHoje.update((list) => {
-            const idx = list.findIndex(
-              (p) => p.crianca_id === presenca.crianca_id && p.rota_id === presenca.rota_id
-            );
-            if (idx >= 0) {
-              const copy = [...list];
-              copy[idx] = { ...copy[idx], ...presenca };
-              return copy;
-            }
-            return [...list, presenca];
-          });
-        }
-      },
-      rotaId
-    );
+    this.presencasHoje.update((list) => {
+      const idx = list.findIndex(
+        (p) => p.crianca_id === presenca.crianca_id && p.rota_id === presenca.rota_id
+      );
+      if (idx >= 0) {
+        const copy = [...list];
+        copy[idx] = { ...copy[idx], ...presenca };
+        return copy;
+      }
+      return [...list, presenca];
+    });
+
+    if (this.isStatusLockedAfterBoarding(presenca.status)) {
+      const openModal = this.absenceModalVinculo();
+      if (
+        openModal &&
+        openModal.crianca_id === presenca.crianca_id &&
+        openModal.rota_id === presenca.rota_id
+      ) {
+        this.closeAbsenceModal();
+      }
+    }
   }
 
   private cleanupGpsChannel(): void {
     if (this.gpsChannel) {
       this.vanKids.removeChannel(this.gpsChannel);
       this.gpsChannel = null;
-    }
-    if (this.presencasChannel) {
-      this.vanKids.removeChannel(this.presencasChannel);
-      this.presencasChannel = null;
     }
     this.activeSubscribedRotaId = null;
   }
@@ -1521,6 +1800,7 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
       );
       if (affected && !updatedRota.ativa) {
         this.currentVanPos.set(null);
+        this.noSignalAlert.set(null);
       } else if (affected && updatedRota.ativa) {
         void this.syncMapSubscription();
       }
@@ -1559,13 +1839,364 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
       if (firstApproved && !this.trackedVinculoId()) {
         this.trackedVinculoId.set(firstApproved.id);
       }
+
+      const approvedRouteIds = [
+        ...new Set(updated.filter((v) => v.status === 'aprovado').map((v) => v.rota_id)),
+      ];
+      const motoristaIds = [
+        ...new Set(
+          updated
+            .map((v) => v.rotas?.motorista_id)
+            .filter((id): id is string => Boolean(id))
+        ),
+      ];
+
+      await Promise.all([
+        this.loadAvisosHoje(approvedRouteIds),
+        this.loadDriverPhones(motoristaIds),
+      ]);
+
+      this.syncAvisosSubscriptions();
+      this.syncPresencasSubscriptions();
       await this.syncMapSubscription();
+      this.checkSignalTimeout();
     } catch {
       // Ignore silent realtime refresh errors
     }
   }
 
+  // ---------------- AVISOS, SOM, SINAL & OBSERVAÇÃO DE FALTA ----------------
+  private async loadAvisosHoje(rotaIds: string[]): Promise<void> {
+    if (rotaIds.length === 0) {
+      this.avisosHoje.set([]);
+      return;
+    }
+    try {
+      const avisos = await this.vanKids.getAvisosHoje(rotaIds);
+      this.avisosHoje.set(avisos);
+    } catch {
+      // Falha silenciosa para não bloquear a tela inicial
+    }
+  }
+
+  private async loadDriverPhones(motoristaIds: string[]): Promise<void> {
+    if (motoristaIds.length === 0) return;
+    const phones = await this.vanKids.getPerfisTelefones(motoristaIds);
+    this.driverPhones.update((prev) => ({ ...prev, ...phones }));
+  }
+
+  getDriverPhone(motoristaId?: string | null): string | null {
+    if (!motoristaId) return null;
+    const raw = this.driverPhones()[motoristaId]?.telefone?.trim();
+    return raw ? raw : null;
+  }
+
+  private cleanupAvisosChannels(): void {
+    for (const channel of this.avisosChannels.values()) {
+      this.vanKids.removeChannel(channel);
+    }
+    this.avisosChannels.clear();
+  }
+
+  private syncAvisosSubscriptions(): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+
+    const approvedRouteIds = new Set(
+      this.approvedVinculos().map((v) => v.rota_id)
+    );
+
+    // Remover canais de rotas que não estão mais aprovadas
+    for (const [rotaId, channel] of this.avisosChannels.entries()) {
+      if (!approvedRouteIds.has(rotaId)) {
+        this.vanKids.removeChannel(channel);
+        this.avisosChannels.delete(rotaId);
+      }
+    }
+
+    // Assinar novas rotas aprovadas
+    for (const rotaId of approvedRouteIds) {
+      if (!this.avisosChannels.has(rotaId)) {
+        const channel = this.vanKids.subscribeAvisos(
+          'parent-avisos-' + rotaId,
+          rotaId,
+          (aviso) => this.handleNewAviso(aviso)
+        );
+        this.avisosChannels.set(rotaId, channel);
+      }
+    }
+  }
+
+  private handleNewAviso(av: Aviso): void {
+    if (av.crianca_id) {
+      const belongsToMe = this.criancas().some((c) => c.id === av.crianca_id);
+      if (!belongsToMe) return;
+    }
+
+    let isDuplicate = false;
+    this.avisosHoje.update((list) => {
+      if (av.id && list.some((item) => item.id === av.id)) {
+        isDuplicate = true;
+        return list;
+      }
+      return [...list, av];
+    });
+    if (isDuplicate) return;
+
+    const childName = av.crianca_id
+      ? this.criancas().find((c) => c.id === av.crianca_id)?.nome
+      : null;
+    const text = this.formatAvisoText(av, childName);
+    const time = this.formatTime(av.criado_em);
+
+    this.activeAvisoBanner.set({
+      text,
+      icon: this.getAvisoIcon(av.tipo),
+      time,
+      className: this.getAvisoBannerClass(av.tipo),
+    });
+
+    if (av.tipo === 'chegou_escola') {
+      this.triggerConfetti();
+    }
+
+    playSoundAndVibrate();
+    showBackgroundNotification('VanKids', text);
+  }
+
+  private getAvisoBannerClass(tipo: Aviso['tipo']): string {
+    if (tipo === 'chegou_escola') {
+      return 'bg-[#22C55E] border-emerald-600 text-white';
+    }
+    if (
+      tipo === 'quebrou' ||
+      tipo === 'atraso' ||
+      tipo === 'transito' ||
+      tipo === 'ocorrencia'
+    ) {
+      return 'bg-[#FF6B6B] border-red-600 text-white';
+    }
+    return 'bg-[#3B82F6] border-blue-600 text-white';
+  }
+
+  getAvisoIcon(tipo: Aviso['tipo']): string {
+    switch (tipo) {
+      case 'embarcou':
+        return 'directions_bus';
+      case 'desembarcou':
+        return 'done_all';
+      case 'chegou_escola':
+        return 'school';
+      case 'van_proxima_casa':
+      case 'van_chegando_escola':
+        return 'near_me';
+      case 'quebrou':
+        return 'build';
+      case 'atraso':
+        return 'schedule';
+      case 'transito':
+        return 'traffic';
+      case 'ocorrencia':
+        return 'warning';
+      case 'rota_iniciada':
+        return 'play_arrow';
+      case 'rota_finalizada':
+        return 'flag';
+      default:
+        return 'notifications';
+    }
+  }
+
+  getAvisoIconClass(tipo: Aviso['tipo']): string {
+    if (tipo === 'chegou_escola') return 'text-[#22C55E]';
+    if (
+      tipo === 'quebrou' ||
+      tipo === 'atraso' ||
+      tipo === 'transito' ||
+      tipo === 'ocorrencia'
+    ) {
+      return 'text-[#FF6B6B]';
+    }
+    return 'text-[#3B82F6]';
+  }
+
+  formatAvisoText(av: Aviso, childName?: string | null): string {
+    const name = childName?.trim() || 'Seu filho';
+    const hora = this.formatTime(av.criado_em);
+    switch (av.tipo) {
+      case 'embarcou':
+        return hora ? `${name} embarcou na van às ${hora}` : `${name} embarcou na van`;
+      case 'desembarcou':
+        return hora ? `${name} desembarcou da van às ${hora}` : `${name} desembarcou da van`;
+      case 'chegou_escola':
+        return hora ? `${name} chegou na escola às ${hora}` : `${name} chegou na escola`;
+      case 'van_proxima_casa':
+        return av.mensagem?.trim() || 'A van está próxima da sua casa';
+      case 'van_chegando_escola':
+        return av.mensagem?.trim() || 'A van está chegando na escola';
+      case 'rota_iniciada':
+        return av.mensagem?.trim() || 'A van iniciou a rota';
+      case 'rota_finalizada':
+        return av.mensagem?.trim() || 'A rota foi finalizada';
+      case 'quebrou':
+      case 'atraso':
+      case 'transito':
+      case 'ocorrencia':
+      default:
+        return av.mensagem?.trim() || 'Aviso do motorista';
+    }
+  }
+
+  getAvisosDoFilho(vinculo: Vinculo): Aviso[] {
+    return this.avisosHoje()
+      .filter(
+        (av) =>
+          av.rota_id === vinculo.rota_id &&
+          (!av.crianca_id || av.crianca_id === vinculo.crianca_id)
+      )
+      .sort((a, b) => (a.criado_em || '').localeCompare(b.criado_em || ''));
+  }
+
+  async ativarAlertasSonoros(): Promise<void> {
+    const result = await unlockAlertsAndNotifications();
+    this.alertsSoundEnabled.set(result.soundUnlocked);
+    if (result.notificationPermission === 'granted') {
+      this.showToast('Alertas sonoros e notificações ativados!');
+    } else {
+      this.showToast('Alertas sonoros ativados!');
+    }
+  }
+
+  private checkSignalTimeout(): void {
+    const tv = this.trackedVinculo();
+    const pos = this.currentVanPos();
+    if (!tv?.rotas?.ativa || !pos?.criado_em) {
+      this.noSignalAlert.set(null);
+      return;
+    }
+
+    const posTimeMs = new Date(pos.criado_em).getTime();
+    if (Number.isNaN(posTimeMs)) {
+      this.noSignalAlert.set(null);
+      return;
+    }
+
+    const diffMs = Date.now() - posTimeMs;
+    if (diffMs > MINUTOS_SEM_SINAL * 60 * 1000) {
+      this.noSignalAlert.set({
+        sinceTime: this.formatTime(pos.criado_em),
+        driverPhone: this.getDriverPhone(tv.rotas?.motorista_id),
+      });
+    } else {
+      this.noSignalAlert.set(null);
+    }
+  }
+
+  private isStatusLockedAfterBoarding(status?: StatusPresenca | null): boolean {
+    return (
+      status === 'embarcou' ||
+      status === 'desembarcou' ||
+      status === 'chegou_escola'
+    );
+  }
+
+  isChildAlreadyBoarded(presenca: Presenca | null): boolean {
+    return this.isStatusLockedAfterBoarding(presenca?.status ?? null);
+  }
+
+  getLockedAbsenceLabel(presenca: Presenca | null): string {
+    if (presenca?.status === 'chegou_escola' || presenca?.status === 'desembarcou') {
+      return 'Seu filho já chegou na escola';
+    }
+    return 'Seu filho já embarcou';
+  }
+
+  private isPermission42501Error(err: unknown): boolean {
+    const code = (err as { code?: string })?.code ?? '';
+    const message = ((err as { message?: string })?.message ?? '').toLowerCase();
+    return (
+      code === '42501' ||
+      message.includes('42501') ||
+      message.includes('sem permissão') ||
+      message.includes('permission denied') ||
+      message.includes('row-level security')
+    );
+  }
+
+  openAbsenceModal(vinculo: Vinculo): void {
+    const current = this.getPresenca(vinculo.crianca_id, vinculo.rota_id);
+    if (this.isChildAlreadyBoarded(current)) {
+      this.errorMsg.set('Seu filho já embarcou, então não é mais possível avisar falta');
+      return;
+    }
+    this.absenceObsControl.setValue('');
+    this.absenceModalVinculo.set(vinculo);
+    if (vinculo.rotas?.motorista_id && !this.getDriverPhone(vinculo.rotas.motorista_id)) {
+      void this.loadDriverPhones([vinculo.rotas.motorista_id]);
+    }
+  }
+
+  closeAbsenceModal(): void {
+    this.absenceModalVinculo.set(null);
+    this.absenceObsControl.setValue('');
+  }
+
+  async confirmarFaltaComObservacao(): Promise<void> {
+    const vinculo = this.absenceModalVinculo();
+    if (!vinculo) return;
+
+    const current = this.getPresenca(vinculo.crianca_id, vinculo.rota_id);
+    if (this.isChildAlreadyBoarded(current)) {
+      this.closeAbsenceModal();
+      this.errorMsg.set('Seu filho já embarcou, então não é mais possível avisar falta');
+      return;
+    }
+
+    const observacao = this.absenceObsControl.value.trim() || null;
+    this.togglingAbsenceId.set(vinculo.crianca_id);
+    this.errorMsg.set(null);
+
+    try {
+      const saved = await this.vanKids.upsertPresenca({
+        crianca_id: vinculo.crianca_id,
+        rota_id: vinculo.rota_id,
+        data: this.todayIso,
+        status: 'faltou',
+        observacao,
+      });
+
+      this.presencasHoje.update((list) => {
+        const idx = list.findIndex(
+          (p) => p.crianca_id === vinculo.crianca_id && p.rota_id === vinculo.rota_id
+        );
+        if (idx >= 0) {
+          const copy = [...list];
+          copy[idx] = saved;
+          return copy;
+        }
+        return [...list, saved];
+      });
+
+      this.closeAbsenceModal();
+      this.showToast('Motorista avisado');
+    } catch (err) {
+      if (this.isPermission42501Error(err)) {
+        this.closeAbsenceModal();
+        this.errorMsg.set('Seu filho já embarcou, então não é mais possível avisar falta');
+      } else {
+        this.errorMsg.set(formatSupabaseError(err));
+      }
+    } finally {
+      this.togglingAbsenceId.set(null);
+    }
+  }
+
   async marcarFalta(criancaId: string, rotaId: string, status: 'faltou' | 'vai'): Promise<void> {
+    const current = this.getPresenca(criancaId, rotaId);
+    if (this.isChildAlreadyBoarded(current)) {
+      this.errorMsg.set('Seu filho já embarcou, então não é mais possível avisar falta');
+      return;
+    }
+
     this.togglingAbsenceId.set(criancaId);
     this.errorMsg.set(null);
 
@@ -1590,10 +2221,14 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
       this.showToast(
         status === 'faltou'
           ? 'Falta avisada para o motorista.'
-          : 'Aviso de falta cancelado.'
+          : 'Aviso de falta desfeito.'
       );
     } catch (err) {
-      this.errorMsg.set(formatSupabaseError(err));
+      if (this.isPermission42501Error(err)) {
+        this.errorMsg.set('Seu filho já embarcou, então não é mais possível avisar falta');
+      } else {
+        this.errorMsg.set(formatSupabaseError(err));
+      }
     } finally {
       this.togglingAbsenceId.set(null);
     }

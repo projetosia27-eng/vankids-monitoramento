@@ -2,6 +2,7 @@ import { Injectable, signal } from '@angular/core';
 import { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase } from '../lib/supabase';
 import {
+  Aviso,
   Bairro,
   Crianca,
   Escola,
@@ -13,6 +14,7 @@ import {
   RotaEscola,
   StatusPresenca,
   StatusVinculo,
+  TipoAviso,
   TipoEscola,
   Vinculo,
 } from './models/vankids.models';
@@ -221,7 +223,7 @@ export class VanKidsService {
     const { data, error } = await supabase
       .from('rotas')
       .select(
-        '*, rota_escolas(ordem, escola_id, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(*, bairros(nome))'
+        '*, rota_escolas(ordem, escola_id, lat, lng, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(*, bairros(nome))'
       )
       .eq('motorista_id', motoristaId)
       .order('nome', { ascending: true })
@@ -234,12 +236,27 @@ export class VanKidsService {
   async getRotaEscolas(rotaId: string): Promise<RotaEscola[]> {
     const { data, error } = await supabase
       .from('rota_escolas')
-      .select('rota_id, escola_id, ordem, escolas(id, nome, tipo, endereco, bairros(nome))')
+      .select('rota_id, escola_id, ordem, lat, lng, escolas(id, nome, tipo, endereco, bairros(nome))')
       .eq('rota_id', rotaId)
       .order('ordem', { ascending: true });
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar escolas da rota.'));
     return (data ?? []) as unknown as RotaEscola[];
+  }
+
+  async updateRotaEscolaLocation(
+    rotaId: string,
+    escolaId: string,
+    lat: number,
+    lng: number
+  ): Promise<void> {
+    const { error } = await supabase
+      .from('rota_escolas')
+      .update({ lat, lng })
+      .eq('rota_id', rotaId)
+      .eq('escola_id', escolaId);
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao salvar local da escola.'));
   }
 
   async createRota(payload: {
@@ -311,16 +328,36 @@ export class VanKidsService {
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar rota.'));
 
+    const existingCoords = new Map<string, { lat: number | null; lng: number | null }>();
+    try {
+      const currentRels = await this.getRotaEscolas(id);
+      for (const rel of currentRels) {
+        if (rel.escola_id) {
+          existingCoords.set(rel.escola_id, {
+            lat: rel.lat ?? null,
+            lng: rel.lng ?? null,
+          });
+        }
+      }
+    } catch {
+      // Ignore if unable to read existing coords before replacing
+    }
+
     const { error: delError } = await supabase.from('rota_escolas').delete().eq('rota_id', id);
     if (delError) {
       throw new Error(formatSupabaseError(delError, 'Erro ao atualizar escolas da rota.'));
     }
 
-    const linksPayload = payload.escola_ids.map((escolaId, idx) => ({
-      rota_id: id,
-      escola_id: escolaId,
-      ordem: idx + 1,
-    }));
+    const linksPayload = payload.escola_ids.map((escolaId, idx) => {
+      const coords = existingCoords.get(escolaId);
+      return {
+        rota_id: id,
+        escola_id: escolaId,
+        ordem: idx + 1,
+        lat: coords?.lat ?? null,
+        lng: coords?.lng ?? null,
+      };
+    });
 
     const { error: insError } = await supabase.from('rota_escolas').insert(linksPayload);
     if (insError) {
@@ -467,12 +504,35 @@ export class VanKidsService {
     const { data, error } = await supabase
       .from('vinculos')
       .select(
-        '*, criancas(nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, nome, ordem, lat, lng, bairro_id, bairros(nome))'
+        '*, criancas(pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, nome, ordem, lat, lng, bairro_id, bairros(nome))'
       )
       .eq('rota_id', rotaId);
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar vínculos da rota.'));
     return (data ?? []) as unknown as Vinculo[];
+  }
+
+  async getPerfisTelefones(
+    ids: string[]
+  ): Promise<Record<string, { nome: string; telefone: string | null }>> {
+    const uniqueIds = [...new Set(ids.filter(Boolean))];
+    if (uniqueIds.length === 0) return {};
+
+    const { data, error } = await supabase
+      .from('perfis')
+      .select('id, nome, telefone')
+      .in('id', uniqueIds);
+
+    if (error) {
+      console.error('Erro ao buscar telefones dos perfis:', error);
+      return {};
+    }
+
+    const map: Record<string, { nome: string; telefone: string | null }> = {};
+    for (const row of (data ?? []) as { id: string; nome: string; telefone?: string | null }[]) {
+      map[row.id] = { nome: row.nome, telefone: row.telefone ?? null };
+    }
+    return map;
   }
 
   async getVinculosPendentesDoMotorista(motoristaId: string): Promise<Vinculo[]> {
@@ -648,7 +708,7 @@ export class VanKidsService {
     const { data, error } = await supabase
       .from('rotas')
       .select(
-        'id, nome, turno, codigo_convite, ativa, motorista_id, rota_escolas(ordem, escola_id, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, nome, ordem, lat, lng, bairro_id, bairros(nome))'
+        'id, nome, turno, codigo_convite, ativa, motorista_id, rota_escolas(ordem, escola_id, lat, lng, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, nome, ordem, lat, lng, bairro_id, bairros(nome))'
       )
       .eq('codigo_convite', cleanCode)
       .order('ordem', { referencedTable: 'rota_escolas', ascending: true })
@@ -712,7 +772,7 @@ export class VanKidsService {
     const { data, error } = await supabase
       .from('vinculos')
       .select(
-        '*, criancas(id, pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)), rotas(id, motorista_id, nome, turno, codigo_convite, ativa, rota_escolas(ordem, escola_id, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)))'
+        '*, criancas(id, pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)), rotas(id, motorista_id, nome, turno, codigo_convite, ativa, rota_escolas(ordem, escola_id, lat, lng, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)))'
       )
       .in('crianca_id', criancaIds);
 
@@ -767,6 +827,7 @@ export class VanKidsService {
     crianca_id: string;
     rota_id: string;
     status: StatusPresenca;
+    observacao?: string | null;
     data?: string;
   }): Promise<Presenca> {
     const dataIso = params.data ?? getTodayIsoDate();
@@ -778,6 +839,9 @@ export class VanKidsService {
       data: dataIso,
       status: params.status,
     };
+    if (params.observacao !== undefined) {
+      basePayload['observacao'] = params.observacao?.trim() || null;
+    }
 
     const withSpecificTimestamp: Record<string, unknown> = { ...basePayload };
     if (params.status === 'embarcou') {
@@ -811,7 +875,13 @@ export class VanKidsService {
       }
     }
 
-    if (res.error) throw new Error(formatSupabaseError(res.error, 'Erro ao registrar presença.'));
+    if (res.error) {
+      const err = Object.assign(
+        new Error(formatSupabaseError(res.error, 'Erro ao registrar presença.')),
+        { code: res.error.code }
+      );
+      throw err;
+    }
     return res.data as Presenca;
   }
 
@@ -837,7 +907,8 @@ export class VanKidsService {
     });
 
     if (error) {
-      throw new Error(formatSupabaseError(error, 'Erro ao enviar localização GPS.'));
+      console.error('Erro ao inserir posição no Supabase:', error.message, error);
+      throw new Error(formatSupabaseError(error, 'Erro ao salvar posição GPS no servidor.'));
     }
   }
 
@@ -906,6 +977,34 @@ export class VanKidsService {
       .subscribe();
   }
 
+  subscribePresencasCrianca(
+    channelName: string,
+    rotaId: string,
+    criancaId: string,
+    handler: (presenca: Presenca) => void
+  ): RealtimeChannel {
+    return supabase
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'presencas',
+          filter: 'crianca_id=eq.' + criancaId,
+        },
+        (payload) => {
+          if (payload.new && Object.keys(payload.new).length > 0) {
+            const p = payload.new as Presenca;
+            if (p.rota_id === rotaId) {
+              handler(p);
+            }
+          }
+        }
+      )
+      .subscribe();
+  }
+
   subscribeRotas(
     channelName: string,
     handler: (rota: Rota) => void
@@ -951,6 +1050,81 @@ export class VanKidsService {
             new: (payload.new ?? {}) as Partial<Vinculo>,
             old: (payload.old ?? {}) as Partial<Vinculo>,
           });
+        }
+      )
+      .subscribe();
+  }
+
+  // ---------------- AVISOS (Realtime & Ocorrências) ----------------
+  async getAvisosHoje(rotaIds: string[]): Promise<Aviso[]> {
+    const unique = [...new Set(rotaIds.filter(Boolean))];
+    if (unique.length === 0) return [];
+
+    // Start of today in America/Sao_Paulo (-03:00)
+    const todayIso = getTodayIsoDate();
+    const startOfToday = `${todayIso}T00:00:00-03:00`;
+
+    const { data, error } = await supabase
+      .from('avisos')
+      .select('id, rota_id, crianca_id, tipo, mensagem, criado_em')
+      .in('rota_id', unique)
+      .gte('criado_em', startOfToday)
+      .order('criado_em', { ascending: true });
+
+    if (error) {
+      if (error.code === '42501') {
+        console.warn(
+          'Sem permissão para ler a tabela public.avisos (42501). Execute supabase/fix_grants.sql no SQL Editor do Supabase.'
+        );
+        return [];
+      }
+      throw new Error(formatSupabaseError(error, 'Erro ao carregar avisos de hoje.'));
+    }
+    return (data ?? []) as Aviso[];
+  }
+
+  async criarAviso(payload: {
+    rota_id: string;
+    crianca_id?: string | null;
+    tipo: Exclude<TipoAviso, 'embarcou' | 'desembarcou' | 'chegou_escola'>;
+    mensagem: string;
+  }): Promise<Aviso | null> {
+    const { data, error } = await supabase
+      .from('avisos')
+      .insert({
+        rota_id: payload.rota_id,
+        crianca_id: payload.crianca_id ?? null,
+        tipo: payload.tipo,
+        mensagem: payload.mensagem.trim().slice(0, 240),
+      })
+      .select('id, rota_id, crianca_id, tipo, mensagem, criado_em')
+      .single();
+
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'Erro ao enviar aviso.'));
+    }
+    return (data as Aviso) ?? null;
+  }
+
+  subscribeAvisos(
+    channelName: string,
+    rotaId: string,
+    handler: (aviso: Aviso) => void
+  ): RealtimeChannel {
+    return supabase
+      .channel(channelName)
+      .on(
+        'postgres_changes',
+        {
+          event: 'INSERT',
+          schema: 'public',
+          table: 'avisos',
+          filter: 'rota_id=eq.' + rotaId,
+        },
+        (payload) => {
+          if (payload.new && Object.keys(payload.new).length > 0) {
+            handler(payload.new as Aviso);
+          }
         }
       )
       .subscribe();

@@ -48,6 +48,8 @@ export interface RotaEscola {
   rota_id?: string;
   escola_id?: string;
   ordem: number;
+  lat?: number | null;
+  lng?: number | null;
   escolas?: {
     id: string;
     nome: string;
@@ -119,11 +121,34 @@ export interface Presenca {
   rota_id: string;
   data: string;
   status: StatusPresenca;
+  observacao?: string | null;
   embarcou_em?: string | null;
   desembarcou_em?: string | null;
   chegou_escola_em?: string | null;
   atualizado_em?: string | null;
   criancas?: Crianca | null;
+}
+
+export type TipoAviso =
+  | 'embarcou'
+  | 'desembarcou'
+  | 'chegou_escola'
+  | 'van_proxima_casa'
+  | 'van_chegando_escola'
+  | 'quebrou'
+  | 'atraso'
+  | 'transito'
+  | 'ocorrencia'
+  | 'rota_iniciada'
+  | 'rota_finalizada';
+
+export interface Aviso {
+  id?: string;
+  rota_id: string;
+  crianca_id?: string | null;
+  tipo: TipoAviso | string;
+  mensagem: string;
+  criado_em?: string;
 }
 
 export interface Posicao {

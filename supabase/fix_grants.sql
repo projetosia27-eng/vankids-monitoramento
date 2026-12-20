@@ -54,6 +54,31 @@ begin
 end;
 $$;
 
+-- Tabela avisos (notificações em tempo real, ocorrências e alertas de proximidade)
+do $$
+begin
+  if to_regclass('public.avisos') is not null then
+    execute 'grant select, insert on table public.avisos to authenticated';
+    execute 'alter table public.avisos enable row level security';
+
+    execute 'drop policy if exists "avisos_select_authenticated" on public.avisos';
+    execute 'create policy "avisos_select_authenticated" on public.avisos for select to authenticated using (exists (select 1 from public.rotas r where r.id = avisos.rota_id and r.motorista_id = auth.uid()) or exists (select 1 from public.vinculos v join public.criancas c on c.id = v.crianca_id where v.rota_id = avisos.rota_id and v.status = ''aprovado'' and c.pai_id = auth.uid() and (avisos.crianca_id is null or avisos.crianca_id = c.id)))';
+
+    execute 'drop policy if exists "avisos_insert_motorista" on public.avisos';
+    execute 'create policy "avisos_insert_motorista" on public.avisos for insert to authenticated with check (exists (select 1 from public.rotas r where r.id = avisos.rota_id and r.motorista_id = auth.uid()))';
+
+    if not exists (
+      select 1 from pg_publication_tables
+      where pubname = 'supabase_realtime'
+        and schemaname = 'public'
+        and tablename = 'avisos'
+    ) then
+      execute 'alter publication supabase_realtime add table public.avisos';
+    end if;
+  end if;
+end;
+$$;
+
 -- Garante leitura das escolas do catálogo (motorista_id nulo) para pais e motoristas
 alter table public.escolas enable row level security;
 
