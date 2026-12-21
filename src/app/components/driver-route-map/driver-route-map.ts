@@ -88,19 +88,35 @@ import { Parada, Posicao, Presenca, Rota, StatusPresenca, Vinculo } from '../../
         </div>
       }
 
-      <!-- Fixed-height Leaflet Map Container (55vh) -->
-      <div class="relative w-full h-[55vh] min-h-[340px] bg-amber-50 dark:bg-slate-900">
-        <div #mapContainer class="w-full h-full z-10"></div>
+      <!-- Fixed-height Leaflet Map Container (55vh, min-height 320px) -->
+      <div class="relative w-full h-[55vh] min-h-[320px] bg-amber-50 dark:bg-slate-900">
+        <div #mapContainer class="w-full h-full z-10" style="height: 55vh; min-height: 320px; width: 100%; position: relative;"></div>
+
+        <!-- Map Error Box if init failed -->
+        @if (mapError()) {
+          <div class="absolute inset-0 z-30 bg-slate-900/90 text-white p-6 flex flex-col items-center justify-center text-center space-y-3">
+            <mat-icon class="text-[36px] text-red-400">error_outline</mat-icon>
+            <div class="font-display font-bold text-base">Não foi possível abrir o mapa</div>
+            <div class="text-xs text-slate-300 max-w-sm">{{ mapError() }}</div>
+            <button
+              type="button"
+              (click)="retryMapInit()"
+              class="btn-tactile min-h-[40px] px-5 rounded-xl bg-amber-500 text-white font-extrabold text-xs shadow-md"
+            >
+              Tentar de novo
+            </button>
+          </div>
+        }
 
         <!-- Compact Legend -->
         <div class="absolute bottom-3 left-3 z-20 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md px-3 py-2 rounded-2xl border border-amber-200/70 dark:border-slate-700 shadow-sm flex flex-wrap items-center gap-3 text-[11px] font-bold text-[#1E293B] dark:text-slate-200 pointer-events-none">
           <span class="inline-flex items-center gap-1">
             <span class="w-2.5 h-2.5 rounded-full bg-[#22C55E]"></span>
-            <span>Embarcou</span>
+            <span>Embarcar / Espera</span>
           </span>
           <span class="inline-flex items-center gap-1">
-            <span class="w-2.5 h-2.5 rounded-full bg-[#3B82F6]"></span>
-            <span>Falta embarcar</span>
+            <span class="w-2.5 h-2.5 rounded-full bg-[#64748B]"></span>
+            <span>Embarcado</span>
           </span>
           <span class="inline-flex items-center gap-1">
             <span class="w-2.5 h-2.5 rounded-full bg-[#FF6B6B]"></span>
@@ -113,7 +129,7 @@ import { Parada, Posicao, Presenca, Rota, StatusPresenca, Vinculo } from '../../
         </div>
       </div>
 
-      <!-- Collapsible GPS Diagnostic Panel ("Detalhes do GPS") -->
+      <!-- Collapsible GPS & Map Diagnostic Panel ("Detalhes do GPS") -->
       <div class="px-4 pb-3">
         <button
           type="button"
@@ -122,22 +138,31 @@ import { Parada, Posicao, Presenca, Rota, StatusPresenca, Vinculo } from '../../
         >
           <div class="flex items-center gap-2">
             <mat-icon class="text-[16px] text-amber-600 dark:text-amber-400">bug_report</mat-icon>
-            <span>Detalhes do GPS (Diagnóstico)</span>
+            <span>Detalhes do GPS e Mapa (Diagnóstico)</span>
           </div>
           <mat-icon class="text-[18px]">{{ showDiagnostics() ? 'expand_less' : 'expand_more' }}</mat-icon>
         </button>
 
         @if (showDiagnostics()) {
-          <div class="mt-2 p-3.5 rounded-2xl bg-slate-900 text-slate-100 font-mono text-[11px] space-y-1.5 shadow-inner leading-relaxed">
-            <div><strong class="text-amber-400">Permissão:</strong> {{ permissionState() }}</div>
-            <div><strong class="text-amber-400">Último Erro (Código):</strong> {{ lastErrorCode() ?? 'Nenhum' }}</div>
-            <div><strong class="text-amber-400">Mensagem de Erro:</strong> {{ lastErrorMessage() ?? 'Nenhuma' }}</div>
-            <div><strong class="text-amber-400">Última Posição (Lat, Lng):</strong> {{ lastLat() !== null ? lastLat() + ', ' + lastLng() : 'Aguardando' }}</div>
-            <div><strong class="text-amber-400">Precisão (metros):</strong> {{ accuracyMeters() !== null ? accuracyMeters() + ' m' : 'N/A' }}</div>
-            <div><strong class="text-amber-400">Horário da Leitura:</strong> {{ lastReadTime() ?? 'N/A' }}</div>
-            <div><strong class="text-amber-400">Posições Enviadas:</strong> {{ sentPositionsCount() }}</div>
-            <div><strong class="text-amber-400">Último Erro Insert Supabase:</strong> <span class="text-red-400">{{ gpsInsertError() ?? 'Nenhum' }}</span></div>
-            <div><strong class="text-amber-400">Navegador Embutido:</strong> {{ isEmbeddedBrowser() ? 'Sim (WebView/App)' : 'Não (Navegador Padrão)' }}</div>
+          <div class="mt-2 p-3.5 rounded-2xl bg-slate-900 text-slate-100 font-mono text-[11px] space-y-2 shadow-inner leading-relaxed">
+            <div class="text-amber-400 font-bold border-b border-slate-800 pb-1">-- GPS --</div>
+            <div><strong>Permissão:</strong> {{ permissionState() }}</div>
+            <div><strong>Último Erro (Código):</strong> {{ lastErrorCode() ?? 'Nenhum' }}</div>
+            <div><strong>Mensagem de Erro:</strong> {{ lastErrorMessage() ?? 'Nenhuma' }}</div>
+            <div><strong>Última Posição (Lat, Lng):</strong> {{ lastLat() !== null ? lastLat() + ', ' + lastLng() : 'Aguardando' }}</div>
+            <div><strong>Precisão (metros):</strong> {{ accuracyMeters() !== null ? accuracyMeters() + ' m' : 'N/A' }}</div>
+            <div><strong>Horário da Leitura:</strong> {{ lastReadTime() ?? 'N/A' }}</div>
+            <div><strong>Posições Enviadas:</strong> {{ sentPositionsCount() }}</div>
+            <div><strong>Último Erro Insert Supabase:</strong> <span class="text-red-400">{{ gpsInsertError() ?? 'Nenhum' }}</span></div>
+            <div><strong>Navegador Embutido:</strong> {{ isEmbeddedBrowser() ? 'Sim (WebView/App)' : 'Não (Navegador Padrão)' }}</div>
+
+            <div class="text-amber-400 font-bold border-b border-slate-800 pt-2 pb-1">-- MAPA --</div>
+            <div><strong>Versão Leaflet:</strong> {{ leafletVersion() }}</div>
+            <div><strong>Tamanho Contêiner:</strong> {{ containerWidth() }}px × {{ containerHeight() }}px</div>
+            <div><strong>Nível de Zoom:</strong> {{ currentZoom() }}</div>
+            <div><strong>Tiles Carregados:</strong> {{ loadedTilesCount() }}</div>
+            <div><strong>Erros de Tiles:</strong> <span class="text-orange-400">{{ tileErrorCount() }}</span></div>
+            <div><strong>Erro do Mapa:</strong> <span class="text-red-400">{{ mapError() ?? 'Nenhum' }}</span></div>
           </div>
         }
       </div>
@@ -170,15 +195,34 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
   private platformId = inject(PLATFORM_ID);
   private map: import('leaflet').Map | null = null;
   private leafletLib: typeof import('leaflet') | null = null;
+  private currentTileLayer: import('leaflet').TileLayer | null = null;
   private vanMarker: import('leaflet').Marker | null = null;
   private schoolMarkers: import('leaflet').Marker[] = [];
   private stopMarkers: import('leaflet').Marker[] = [];
   private resizeObserver: ResizeObserver | null = null;
   private hasCenteredOnce = false;
+  private consecutiveTileErrors = 0;
+  private usingCartoFallback = false;
 
   public showDiagnostics = signal<boolean>(false);
   public embeddedBrowserWarning = signal<boolean>(false);
   public permissionState = signal<string>('prompt');
+
+  public leafletVersion = signal<string>('1.9.4');
+  public containerWidth = signal<number>(0);
+  public containerHeight = signal<number>(0);
+  public currentZoom = signal<number>(13);
+  public loadedTilesCount = signal<number>(0);
+  public tileErrorCount = signal<number>(0);
+  public mapError = signal<string | null>(null);
+
+  private resizeListener = () => {
+    this.triggerInvalidateSize();
+  };
+
+  private orientationListener = () => {
+    setTimeout(() => this.triggerInvalidateSize(), 300);
+  };
 
   constructor() {
     effect(() => {
@@ -187,62 +231,40 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
       const vinculos = this.vinculos();
       const presencas = this.presencasHoje();
       const perm = this.gpsPermissionState();
-      void this.visibleKey();
+      const tabKey = this.visibleKey();
 
       this.permissionState.set(perm);
 
       if (this.map && this.leafletLib) {
         this.syncLayers(rota, pos, vinculos, presencas);
-        setTimeout(() => {
-          this.map?.invalidateSize();
-        }, 80);
+        this.triggerInvalidateSize();
+      } else if (!this.map && tabKey && isPlatformBrowser(this.platformId)) {
+        // If tab changed or became active and map wasn't initialized yet, try initializing
+        requestAnimationFrame(() => {
+          this.initMap();
+        });
       }
     });
   }
 
-  async ngAfterViewInit(): Promise<void> {
-    if (!isPlatformBrowser(this.platformId) || !this.mapContainer?.nativeElement) return;
+  ngAfterViewInit(): void {
+    if (!isPlatformBrowser(this.platformId)) return;
 
-    // Detect embedded browsers (WebView, Instagram, WhatsApp, FBAN, etc.)
+    // Detect embedded browsers
     const ua = navigator.userAgent || navigator.vendor || (window as unknown as { opera?: string }).opera || '';
     const isEmbedded = /FBAN|FBAV|Instagram|WhatsApp|Line|MicroMessenger|WebView|[^\s]+wv\b/i.test(ua);
     this.embeddedBrowserWarning.set(isEmbedded);
 
-    try {
-      const L = await import('leaflet');
-      this.leafletLib = L;
-
-      const pos = this.vanPosition();
-      const centerLat = pos?.lat ?? -23.3647;
-      const centerLng = pos?.lng ?? -46.7405;
-
-      this.map = L.map(this.mapContainer.nativeElement, {
-        zoomControl: true,
-      }).setView([centerLat, centerLng], 13);
-
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '&copy; OpenStreetMap',
-      }).addTo(this.map);
-
-      if (typeof ResizeObserver !== 'undefined') {
-        this.resizeObserver = new ResizeObserver(() => {
-          this.map?.invalidateSize();
-        });
-        this.resizeObserver.observe(this.mapContainer.nativeElement);
-      }
-
-      this.syncLayers(this.rota(), this.vanPosition(), this.vinculos(), this.presencasHoje());
-
-      setTimeout(() => {
-        this.map?.invalidateSize();
-      }, 150);
-    } catch {
-      // Ignore map init failure gracefully
-    }
+    requestAnimationFrame(() => {
+      this.initMap();
+    });
   }
 
   ngOnDestroy(): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+    window.removeEventListener('resize', this.resizeListener);
+    window.removeEventListener('orientationchange', this.orientationListener);
+
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -251,9 +273,146 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
       this.map.remove();
       this.map = null;
     }
+    this.currentTileLayer = null;
     this.vanMarker = null;
     this.schoolMarkers = [];
     this.stopMarkers = [];
+  }
+
+  private initMap(): void {
+    if (!isPlatformBrowser(this.platformId) || !this.mapContainer?.nativeElement) return;
+    // Safe guard against duplicate creation
+    if (this.map) return;
+
+    this.mapError.set(null);
+
+    try {
+      const el = this.mapContainer.nativeElement;
+      this.containerWidth.set(el.clientWidth || 320);
+      this.containerHeight.set(el.clientHeight || 320);
+
+      // We'll dynamically import leaflet
+      void import('leaflet').then((LeafletMod) => {
+        this.leafletLib = LeafletMod;
+        const LLib = LeafletMod;
+        this.leafletVersion.set(LLib.version || '1.9.4');
+
+        if (this.map) return; // double check
+
+        const pos = this.vanPosition();
+        const centerLat = pos?.lat ?? -23.3647;
+        const centerLng = pos?.lng ?? -46.7405;
+
+        const mapInstance = LLib.map(el, {
+          zoomControl: true,
+          attributionControl: true,
+        }).setView([centerLat, centerLng], 13);
+
+        this.map = mapInstance;
+        this.currentZoom.set(mapInstance.getZoom());
+
+        mapInstance.on('zoomend', () => {
+          this.currentZoom.set(mapInstance.getZoom());
+        });
+
+        this.setupTileLayer(LLib, mapInstance);
+
+        if (typeof ResizeObserver !== 'undefined') {
+          this.resizeObserver = new ResizeObserver((entries) => {
+            for (const entry of entries) {
+              const w = entry.contentRect.width;
+              const h = entry.contentRect.height;
+              this.containerWidth.set(Math.round(w));
+              this.containerHeight.set(Math.round(h));
+            }
+            this.triggerInvalidateSize();
+          });
+          this.resizeObserver.observe(el);
+        }
+
+        window.addEventListener('resize', this.resizeListener);
+        window.addEventListener('orientationchange', this.orientationListener);
+
+        this.syncLayers(this.rota(), this.vanPosition(), this.vinculos(), this.presencasHoje());
+
+        this.triggerInvalidateSize();
+        setTimeout(() => {
+          this.triggerInvalidateSize();
+        }, 300);
+      }).catch((err) => {
+        throw new Error('Falha ao carregar a biblioteca Leaflet: ' + ((err as Error)?.message || String(err)));
+      });
+    } catch (e) {
+      const msg = (e as Error)?.message || String(e);
+      console.error('Erro ao inicializar o mapa Leaflet:', msg, e);
+      this.mapError.set(msg);
+    }
+  }
+
+  private setupTileLayer(LLib: typeof import('leaflet'), mapInstance: import('leaflet').Map): void {
+    if (this.currentTileLayer) {
+      this.currentTileLayer.remove();
+      this.currentTileLayer = null;
+    }
+
+    const tileUrl = this.usingCartoFallback
+      ? 'https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png'
+      : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+
+    const attribution = this.usingCartoFallback
+      ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
+      : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+
+    const subdomains = this.usingCartoFallback ? 'abcd' : 'abc';
+
+    const tileLayer = LLib.tileLayer(tileUrl, {
+      maxZoom: 19,
+      subdomains,
+      attribution,
+    });
+
+    tileLayer.on('tileload', () => {
+      this.loadedTilesCount.update((c) => c + 1);
+      this.consecutiveTileErrors = 0; // reset on successful tile load
+    });
+
+    tileLayer.on('tileerror', () => {
+      this.tileErrorCount.update((c) => c + 1);
+      this.consecutiveTileErrors++;
+      if (this.consecutiveTileErrors >= 5 && !this.usingCartoFallback) {
+        console.warn('Detectados 5 erros consecutivos de tiles OSM. Alternando para camada CartoDB.');
+        this.usingCartoFallback = true;
+        this.setupTileLayer(LLib, mapInstance);
+      }
+    });
+
+    tileLayer.addTo(mapInstance);
+    this.currentTileLayer = tileLayer;
+  }
+
+  retryMapInit(): void {
+    this.mapError.set(null);
+    if (this.map) {
+      this.map.remove();
+      this.map = null;
+    }
+    this.currentTileLayer = null;
+    this.vanMarker = null;
+    this.schoolMarkers = [];
+    this.stopMarkers = [];
+    setTimeout(() => {
+      this.initMap();
+    }, 100);
+  }
+
+  private triggerInvalidateSize(): void {
+    if (this.map) {
+      try {
+        this.map.invalidateSize(true);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   toggleDiagnostics(): void {
@@ -355,7 +514,7 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
 
     if (approvedAtStop.length === 0) {
       return {
-        bg: '#3B82F6',
+        bg: '#22C55E',
         statusText: 'Sem alunos vinculados',
         studentNames: [],
       };
@@ -367,7 +526,7 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
       const st = this.getChildStatus(v.crianca_id, presencas);
       const label =
         st === 'embarcou'
-          ? 'Embarcou'
+          ? 'Embarcado'
           : st === 'chegou_escola'
             ? 'Chegou na escola'
             : st === 'desembarcou'
@@ -388,9 +547,9 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
       return { bg: '#FF6B6B', statusText: 'Faltou', studentNames: studentLines };
     }
     if (hasBoarded && !hasWaiting) {
-      return { bg: '#22C55E', statusText: 'Embarcado', studentNames: studentLines };
+      return { bg: '#64748B', statusText: 'Embarcado', studentNames: studentLines };
     }
-    return { bg: '#3B82F6', statusText: 'Falta embarcar', studentNames: studentLines };
+    return { bg: '#22C55E', statusText: 'Falta embarcar', studentNames: studentLines };
   }
 
   private escapeHtml(str: string): string {
