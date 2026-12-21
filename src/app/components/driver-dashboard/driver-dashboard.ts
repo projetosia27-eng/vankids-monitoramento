@@ -353,20 +353,26 @@ type DriverTab = 'inicio' | 'rota' | 'criancas' | 'perfil';
             </div>
 
             @if (selectedRoute(); as activeRota) {
-              @if (activeRota.ativa) {
-                <app-driver-route-map
-                  [rota]="activeRota"
-                  [vanPosition]="driverCurrentPos()"
-                  [vinculos]="vinculosRota()"
-                  [presencasHoje]="presencasHoje()"
-                  [lastGpsText]="lastGpsText()"
-                  [gpsError]="gpsError()"
-                  [gpsInsertError]="gpsInsertError()"
-                  [gpsPermissionDenied]="gpsPermissionDenied()"
-                  [pendingGpsCount]="pendingGpsCount()"
-                  [visibleKey]="activeTab()"
-                />
-              }
+              <app-driver-route-map
+                [rota]="activeRota"
+                [vanPosition]="driverCurrentPos()"
+                [vinculos]="vinculosRota()"
+                [presencasHoje]="presencasHoje()"
+                [lastGpsText]="lastGpsText()"
+                [gpsError]="gpsError()"
+                [gpsInsertError]="gpsInsertError()"
+                [gpsPermissionState]="gpsPermissionState()"
+                [lastErrorCode]="lastErrorCode()"
+                [lastErrorMessage]="lastErrorMessage()"
+                [lastLat]="lastLat()"
+                [lastLng]="lastLng()"
+                [accuracyMeters]="accuracyMeters()"
+                [lastReadTime]="lastReadTime()"
+                [sentPositionsCount]="sentPositionsCount()"
+                [pendingGpsCount]="pendingGpsCount()"
+                [visibleKey]="activeTab()"
+                (requestActivateGps)="requestGpsActivation()"
+              />
             }
 
             @if (!selectedRoute()) {
@@ -609,9 +615,17 @@ type DriverTab = 'inicio' | 'rota' | 'criancas' | 'perfil';
                   [lastGpsText]="lastGpsText()"
                   [gpsError]="gpsError()"
                   [gpsInsertError]="gpsInsertError()"
-                  [gpsPermissionDenied]="gpsPermissionDenied()"
+                  [gpsPermissionState]="gpsPermissionState()"
+                  [lastErrorCode]="lastErrorCode()"
+                  [lastErrorMessage]="lastErrorMessage()"
+                  [lastLat]="lastLat()"
+                  [lastLng]="lastLng()"
+                  [accuracyMeters]="accuracyMeters()"
+                  [lastReadTime]="lastReadTime()"
+                  [sentPositionsCount]="sentPositionsCount()"
                   [pendingGpsCount]="pendingGpsCount()"
                   [visibleKey]="activeTab()"
+                  (requestActivateGps)="requestGpsActivation()"
                 />
               </div>
             }
@@ -1349,7 +1363,15 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
   public showConfetti = signal<boolean>(false);
   public gpsError = signal<string | null>(null);
   public gpsInsertError = signal<string | null>(null);
-  public gpsPermissionDenied = signal<boolean>(false);
+  public gpsPermissionState = signal<string>('prompt');
+  public gpsPermissionDenied = computed(() => this.gpsPermissionState() === 'denied');
+  public lastErrorCode = signal<number | null>(null);
+  public lastErrorMessage = signal<string | null>(null);
+  public lastLat = signal<number | null>(null);
+  public lastLng = signal<number | null>(null);
+  public accuracyMeters = signal<number | null>(null);
+  public lastReadTime = signal<string | null>(null);
+  public sentPositionsCount = signal<number>(0);
   public lastGpsText = signal<string | null>(null);
   public driverCurrentPos = signal<Posicao | null>(null);
 
@@ -1454,6 +1476,7 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
   });
 
   private watchId: number | null = null;
+  private gpsTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private lastGpsSentAt = 0;
   private wakeLock: WakeLockSentinel | null = null;
   private visibilityHandler: (() => void) | null = null;
@@ -1633,12 +1656,11 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
         await this.vanKids.inserirPosicao(item.rotaId, item.lat, item.lng);
         this.lastGpsText.set(formatTimeWithSeconds());
         this.gpsInsertError.set(null);
+        this.sentPositionsCount.update((c) => c + 1);
       } catch (err) {
-        console.error('Erro ao inserir posição no Supabase (fila offline):', err);
-        this.gpsInsertError.set(
-          'Erro ao salvar posição no servidor: ' + formatSupabaseError(err)
-        );
-        // Keep unsent tail in memory
+        const fullMsg = (err as Error)?.message || String(err);
+        console.error('Erro ao inserir posição no Supabase (fila offline):', fullMsg, err);
+        this.gpsInsertError.set('Erro ao salvar posição no servidor: ' + fullMsg);
         this.pendingGpsQueue = queue.slice(i);
         this.pendingGpsCount.set(this.pendingGpsQueue.length);
         break;
@@ -1896,7 +1918,7 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
             mensagem: `A rota ${updated.nome} foi iniciada.`,
           })
           .catch(() => undefined);
-        this.startGpsWatch(rotaId);
+        this.checkPermissionsAndStartGps(rotaId);
         this.showToast('Rota iniciada! GPS ativado.');
       } else {
         this.stopGpsWatch();
@@ -1929,14 +1951,106 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     }
   }
 
-  private startGpsWatch(rotaId: string): void {
+  private checkPermissionsAndStartGps(rotaId: string): void {
+    if (!isPlatformBrowser(this.platformId) || !('geolocation' in navigator)) {
+      this.gpsError.set('Geolocalização não suportada neste navegador.');
+      return;
+    }
+
+    if (navigator.permissions && typeof navigator.permissions.query === 'function') {
+      navigator.permissions
+        .query({ name: 'geolocation' as PermissionName })
+        .then((result) => {
+          this.gpsPermissionState.set(result.state);
+          result.onchange = () => {
+            this.gpsPermissionState.set(result.state);
+            if (result.state === 'granted' && this.selectedRoute()?.ativa) {
+              this.startGpsWatch(rotaId, true);
+            }
+          };
+
+          if (result.state === 'granted') {
+            this.startGpsWatch(rotaId, true);
+          } else if (result.state === 'prompt') {
+            this.gpsError.set('Toque em "Ativar GPS" para iniciar o rastreamento.');
+          } else if (result.state === 'denied') {
+            this.gpsPermissionState.set('denied');
+            this.gpsError.set(
+              'Localização bloqueada. Toque no cadeado ao lado do endereço > Permissões > Localização > Permitir'
+            );
+          }
+        })
+        .catch(() => {
+          this.gpsPermissionState.set('prompt');
+        });
+    } else {
+      this.gpsPermissionState.set('prompt');
+    }
+  }
+
+  public requestGpsActivation(): void {
+    const rotaId = this.selectedRouteId();
+    if (!rotaId) {
+      this.errorMsg.set('Selecione uma rota ativa primeiro.');
+      return;
+    }
+    this.gpsError.set(null);
+    this.lastErrorMessage.set(null);
+
+    if (!('geolocation' in navigator)) {
+      this.gpsError.set('Geolocalização não suportada neste navegador.');
+      return;
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        this.gpsPermissionState.set('granted');
+        this.gpsError.set(null);
+        const lat = pos.coords.latitude;
+        const lng = pos.coords.longitude;
+        this.lastLat.set(Number(lat.toFixed(6)));
+        this.lastLng.set(Number(lng.toFixed(6)));
+        this.accuracyMeters.set(Math.round(pos.coords.accuracy));
+        this.lastReadTime.set(formatTimeWithSeconds());
+
+        this.driverCurrentPos.set({
+          rota_id: rotaId,
+          lat,
+          lng,
+          criado_em: new Date().toISOString(),
+        });
+
+        this.startGpsWatch(rotaId, true);
+      },
+      (err) => {
+        this.lastErrorCode.set(err.code);
+        this.lastErrorMessage.set(err.message);
+        if (err.code === 1) {
+          this.gpsPermissionState.set('denied');
+          this.gpsError.set(
+            'Permissão de localização negada. Toque no cadeado ao lado do endereço > Permissões > Localização > Permitir'
+          );
+        } else if (err.code === 2) {
+          this.gpsError.set(
+            'Localização indisponível. Ligue a localização do celular (alta precisão)'
+          );
+        } else if (err.code === 3) {
+          this.gpsError.set('Sem sinal do GPS. Vá para um local aberto');
+        } else {
+          this.gpsError.set(err.message || 'Erro ao obter GPS.');
+        }
+      },
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+    );
+  }
+
+  private startGpsWatch(rotaId: string, highAccuracy = true): void {
     if (!isPlatformBrowser(this.platformId)) return;
 
     this.stopGpsWatch();
     this.lastGpsSentAt = 0;
     this.gpsError.set(null);
     this.gpsInsertError.set(null);
-    this.gpsPermissionDenied.set(false);
     this.requestWakeLock();
 
     this.visibilityHandler = () => {
@@ -1951,12 +2065,35 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
       return;
     }
 
+    // 20 seconds timeout guard
+    if (this.gpsTimeoutTimer) {
+      clearTimeout(this.gpsTimeoutTimer);
+    }
+    this.gpsTimeoutTimer = setTimeout(() => {
+      if (!this.lastGpsText() && this.selectedRoute()?.ativa) {
+        this.gpsError.set('Aguardando sinal do GPS... Vá para um local aberto');
+      }
+    }, 20000);
+
     this.watchId = navigator.geolocation.watchPosition(
       (position) => {
+        if (this.gpsTimeoutTimer) {
+          clearTimeout(this.gpsTimeoutTimer);
+          this.gpsTimeoutTimer = null;
+        }
         const lat = position.coords.latitude;
         const lng = position.coords.longitude;
-        this.gpsPermissionDenied.set(false);
+        const acc = Math.round(position.coords.accuracy);
+
+        this.gpsPermissionState.set('granted');
         this.gpsError.set(null);
+        this.lastErrorCode.set(null);
+        this.lastErrorMessage.set(null);
+        this.lastLat.set(Number(lat.toFixed(6)));
+        this.lastLng.set(Number(lng.toFixed(6)));
+        this.accuracyMeters.set(acc);
+        this.lastReadTime.set(formatTimeWithSeconds());
+
         this.driverCurrentPos.set({
           rota_id: rotaId,
           lat,
@@ -1975,34 +2112,57 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
           .then(() => {
             this.gpsInsertError.set(null);
             this.lastGpsText.set(formatTimeWithSeconds());
+            this.sentPositionsCount.update((c) => c + 1);
             if (this.pendingGpsQueue.length > 0) {
               void this.flushGpsQueue();
             }
           })
           .catch((err) => {
-            console.error('Erro ao inserir posição no Supabase:', err);
-            this.gpsInsertError.set(
-              'Erro ao salvar posição no servidor: ' + formatSupabaseError(err)
-            );
+            const fullMsg = (err as Error)?.message || String(err);
+            console.error('Erro ao inserir posição no Supabase (inserirPosicao):', fullMsg, err);
+            this.gpsInsertError.set('Erro ao salvar posição no servidor: ' + fullMsg);
             this.pendingGpsQueue.push({ rotaId, lat, lng });
             this.pendingGpsCount.set(this.pendingGpsQueue.length);
           });
       },
       (geoErr) => {
+        this.lastErrorCode.set(geoErr.code);
+        this.lastErrorMessage.set(geoErr.message);
+
         if (geoErr.code === 1 || geoErr.code === geoErr.PERMISSION_DENIED) {
-          this.gpsPermissionDenied.set(true);
+          this.gpsPermissionState.set('denied');
           this.gpsError.set(
-            'Permissão de localização negada. Ative a localização do navegador para este site'
+            'Permissão de localização negada. Toque no cadeado ao lado do endereço > Permissões > Localização > Permitir'
           );
+        } else if (geoErr.code === 2) {
+          this.gpsError.set(
+            'Localização indisponível. Ligue a localização do celular (alta precisão)'
+          );
+          if (highAccuracy) {
+            // Fallback to low accuracy (network-based)
+            setTimeout(() => {
+              if (this.selectedRoute()?.ativa) {
+                this.startGpsWatch(rotaId, false);
+              }
+            }, 3000);
+          }
+        } else if (geoErr.code === 3) {
+          this.gpsError.set('Sem sinal do GPS. Vá para um local aberto');
+          if (highAccuracy) {
+            setTimeout(() => {
+              if (this.selectedRoute()?.ativa) {
+                this.startGpsWatch(rotaId, false);
+              }
+            }, 3000);
+          }
         } else {
-          this.gpsPermissionDenied.set(false);
-          this.gpsError.set('Aguardando sinal do GPS...');
+          this.gpsError.set(geoErr.message || 'Erro ao obter GPS.');
         }
       },
       {
-        enableHighAccuracy: true,
-        maximumAge: 0,
-        timeout: 15000,
+        enableHighAccuracy: highAccuracy,
+        maximumAge: 5000,
+        timeout: 30000,
       }
     );
   }
@@ -2011,6 +2171,10 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     if (this.watchId !== null && isPlatformBrowser(this.platformId) && 'geolocation' in navigator) {
       navigator.geolocation.clearWatch(this.watchId);
       this.watchId = null;
+    }
+    if (this.gpsTimeoutTimer) {
+      clearTimeout(this.gpsTimeoutTimer);
+      this.gpsTimeoutTimer = null;
     }
     if (this.visibilityHandler && isPlatformBrowser(this.platformId)) {
       document.removeEventListener('visibilitychange', this.visibilityHandler);

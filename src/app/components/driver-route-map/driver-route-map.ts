@@ -3,7 +3,9 @@ import {
   ChangeDetectionStrategy,
   Component,
   ElementRef,
+  EventEmitter,
   OnDestroy,
+  Output,
   PLATFORM_ID,
   ViewChild,
   effect,
@@ -20,8 +22,8 @@ import { Parada, Posicao, Presenca, Rota, StatusPresenca, Vinculo } from '../../
   changeDetection: ChangeDetectionStrategy.OnPush,
   imports: [MatIconModule],
   template: `
-    <div class="rounded-[24px] overflow-hidden border border-amber-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm">
-      <!-- GPS Status Strip at Top of Map -->
+    <div class="rounded-[24px] overflow-hidden border border-amber-200/80 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-sm space-y-3">
+      <!-- GPS Status Strip -->
       <div
         class="px-4 py-3 text-xs sm:text-sm font-bold flex flex-wrap items-center justify-between gap-2 border-b"
         [class]="gpsStatusClass()"
@@ -36,19 +38,58 @@ import { Parada, Posicao, Presenca, Rota, StatusPresenca, Vinculo } from '../../
           </div>
         </div>
 
-        <button
-          type="button"
-          (click)="centerOnVan()"
-          [disabled]="!vanPosition()"
-          class="btn-tactile min-h-[38px] px-3.5 rounded-xl bg-white dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-[#1E293B] dark:text-slate-100 disabled:opacity-50 font-bold text-xs flex items-center gap-1.5 shrink-0 shadow-xs"
-        >
-          <mat-icon class="text-[16px] text-[#3B82F6]">my_location</mat-icon>
-          <span>Centralizar na van</span>
-        </button>
+        <div class="flex items-center gap-2 shrink-0">
+          @if (showActivateButton()) {
+            <button
+              type="button"
+              (click)="requestActivateGps.emit()"
+              class="btn-tactile min-h-[38px] px-4 rounded-xl bg-[#22C55E] text-white font-extrabold text-xs flex items-center gap-1.5 shadow-xs"
+            >
+              <mat-icon class="text-[16px]">my_location</mat-icon>
+              <span>Ativar GPS</span>
+            </button>
+          } @else if (showRetryButton()) {
+            <button
+              type="button"
+              (click)="requestActivateGps.emit()"
+              class="btn-tactile min-h-[38px] px-4 rounded-xl bg-amber-500 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-xs"
+            >
+              <mat-icon class="text-[16px]">refresh</mat-icon>
+              <span>Tentar novamente</span>
+            </button>
+          }
+
+          <button
+            type="button"
+            (click)="centerOnVan()"
+            [disabled]="!vanPosition()"
+            class="btn-tactile min-h-[38px] px-3.5 rounded-xl bg-white dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-[#1E293B] dark:text-slate-100 disabled:opacity-50 font-bold text-xs flex items-center gap-1.5 shadow-xs"
+          >
+            <mat-icon class="text-[16px] text-[#3B82F6]">my_location</mat-icon>
+            <span>Centralizar na van</span>
+          </button>
+        </div>
       </div>
 
+      <!-- Embedded Browser Warning Banner -->
+      @if (embeddedBrowserWarning()) {
+        <div class="mx-4 rounded-2xl bg-orange-500 text-white p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs font-bold shadow-sm">
+          <div class="flex items-center gap-2">
+            <mat-icon class="text-[18px]">open_in_browser</mat-icon>
+            <span>Abra este link no Chrome para o GPS funcionar</span>
+          </div>
+          <button
+            type="button"
+            (click)="copyCurrentLink()"
+            class="btn-tactile min-h-[36px] px-3 rounded-xl bg-white text-orange-800 font-extrabold text-xs"
+          >
+            Copiar link
+          </button>
+        </div>
+      }
+
       <!-- Fixed-height Leaflet Map Container (55vh) -->
-      <div class="relative w-full h-[55vh] min-h-[320px] bg-amber-50 dark:bg-slate-900">
+      <div class="relative w-full h-[55vh] min-h-[340px] bg-amber-50 dark:bg-slate-900">
         <div #mapContainer class="w-full h-full z-10"></div>
 
         <!-- Compact Legend -->
@@ -72,11 +113,34 @@ import { Parada, Posicao, Presenca, Rota, StatusPresenca, Vinculo } from '../../
         </div>
       </div>
 
-      @if (centerFeedback()) {
-        <div class="px-4 py-2 text-xs font-semibold text-amber-800 dark:text-amber-200 bg-amber-50 dark:bg-amber-950/30 border-t border-amber-200/60 dark:border-slate-800">
-          {{ centerFeedback() }}
-        </div>
-      }
+      <!-- Collapsible GPS Diagnostic Panel ("Detalhes do GPS") -->
+      <div class="px-4 pb-3">
+        <button
+          type="button"
+          (click)="toggleDiagnostics()"
+          class="w-full py-2.5 px-3 rounded-2xl bg-amber-50/80 dark:bg-slate-800/80 hover:bg-amber-100/70 dark:hover:bg-slate-800 border border-amber-200/60 dark:border-slate-700 text-xs font-bold text-[#1E293B] dark:text-slate-200 flex items-center justify-between"
+        >
+          <div class="flex items-center gap-2">
+            <mat-icon class="text-[16px] text-amber-600 dark:text-amber-400">bug_report</mat-icon>
+            <span>Detalhes do GPS (Diagnóstico)</span>
+          </div>
+          <mat-icon class="text-[18px]">{{ showDiagnostics() ? 'expand_less' : 'expand_more' }}</mat-icon>
+        </button>
+
+        @if (showDiagnostics()) {
+          <div class="mt-2 p-3.5 rounded-2xl bg-slate-900 text-slate-100 font-mono text-[11px] space-y-1.5 shadow-inner leading-relaxed">
+            <div><strong class="text-amber-400">Permissão:</strong> {{ permissionState() }}</div>
+            <div><strong class="text-amber-400">Último Erro (Código):</strong> {{ lastErrorCode() ?? 'Nenhum' }}</div>
+            <div><strong class="text-amber-400">Mensagem de Erro:</strong> {{ lastErrorMessage() ?? 'Nenhuma' }}</div>
+            <div><strong class="text-amber-400">Última Posição (Lat, Lng):</strong> {{ lastLat() !== null ? lastLat() + ', ' + lastLng() : 'Aguardando' }}</div>
+            <div><strong class="text-amber-400">Precisão (metros):</strong> {{ accuracyMeters() !== null ? accuracyMeters() + ' m' : 'N/A' }}</div>
+            <div><strong class="text-amber-400">Horário da Leitura:</strong> {{ lastReadTime() ?? 'N/A' }}</div>
+            <div><strong class="text-amber-400">Posições Enviadas:</strong> {{ sentPositionsCount() }}</div>
+            <div><strong class="text-amber-400">Último Erro Insert Supabase:</strong> <span class="text-red-400">{{ gpsInsertError() ?? 'Nenhum' }}</span></div>
+            <div><strong class="text-amber-400">Navegador Embutido:</strong> {{ isEmbeddedBrowser() ? 'Sim (WebView/App)' : 'Não (Navegador Padrão)' }}</div>
+          </div>
+        }
+      </div>
     </div>
   `,
 })
@@ -90,9 +154,18 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
   public lastGpsText = input<string | null>(null);
   public gpsError = input<string | null>(null);
   public gpsInsertError = input<string | null>(null);
-  public gpsPermissionDenied = input<boolean>(false);
+  public gpsPermissionState = input<string>('prompt');
+  public lastErrorCode = input<number | null>(null);
+  public lastErrorMessage = input<string | null>(null);
+  public lastLat = input<number | null>(null);
+  public lastLng = input<number | null>(null);
+  public accuracyMeters = input<number | null>(null);
+  public lastReadTime = input<string | null>(null);
+  public sentPositionsCount = input<number>(0);
   public pendingGpsCount = input<number>(0);
   public visibleKey = input<string>('');
+
+  @Output() requestActivateGps = new EventEmitter<void>();
 
   private platformId = inject(PLATFORM_ID);
   private map: import('leaflet').Map | null = null;
@@ -101,10 +174,11 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
   private schoolMarkers: import('leaflet').Marker[] = [];
   private stopMarkers: import('leaflet').Marker[] = [];
   private resizeObserver: ResizeObserver | null = null;
-  private hasFittedInitialBounds = false;
-  private lastFittedRotaId: string | null = null;
+  private hasCenteredOnce = false;
 
-  public centerFeedback = signal<string | null>(null);
+  public showDiagnostics = signal<boolean>(false);
+  public embeddedBrowserWarning = signal<boolean>(false);
+  public permissionState = signal<string>('prompt');
 
   constructor() {
     effect(() => {
@@ -112,7 +186,10 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
       const pos = this.vanPosition();
       const vinculos = this.vinculos();
       const presencas = this.presencasHoje();
+      const perm = this.gpsPermissionState();
       void this.visibleKey();
+
+      this.permissionState.set(perm);
 
       if (this.map && this.leafletLib) {
         this.syncLayers(rota, pos, vinculos, presencas);
@@ -123,53 +200,13 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
     });
   }
 
-  gpsStatusClass(): string {
-    if (this.gpsPermissionDenied() || this.gpsError() || this.gpsInsertError()) {
-      return 'bg-[#FF6B6B]/15 border-[#FF6B6B]/30 text-red-800 dark:text-red-200';
-    }
-    if (this.lastGpsText()) {
-      return 'bg-[#22C55E]/15 border-[#22C55E]/30 text-emerald-900 dark:text-emerald-200';
-    }
-    return 'bg-[#FFC83D]/25 border-amber-300/60 text-[#1E293B] dark:text-amber-100';
-  }
-
-  gpsStatusIcon(): string {
-    if (this.gpsPermissionDenied() || this.gpsError() || this.gpsInsertError()) {
-      return 'gps_off';
-    }
-    if (this.lastGpsText()) {
-      return 'gps_fixed';
-    }
-    return 'gps_not_fixed';
-  }
-
-  gpsStatusTitle(): string {
-    if (this.gpsPermissionDenied()) {
-      return 'Permissão de localização negada. Ative a localização do navegador para este site';
-    }
-    if (this.gpsError()) {
-      return this.gpsError()!;
-    }
-    if (this.gpsInsertError()) {
-      return this.gpsInsertError()!;
-    }
-    if (this.lastGpsText()) {
-      const offline =
-        this.pendingGpsCount() > 0 ? ` (${this.pendingGpsCount()} em fila offline)` : '';
-      return `GPS ativo, enviado às ${this.lastGpsText()}${offline}`;
-    }
-    return 'Aguardando sinal do GPS...';
-  }
-
-  gpsStatusHint(): string | null {
-    if (this.gpsPermissionDenied()) {
-      return 'Clique no ícone de cadeado ou ajustes ao lado do endereço do site, permita o acesso à Localização e recarregue a página.';
-    }
-    return null;
-  }
-
   async ngAfterViewInit(): Promise<void> {
     if (!isPlatformBrowser(this.platformId) || !this.mapContainer?.nativeElement) return;
+
+    // Detect embedded browsers (WebView, Instagram, WhatsApp, FBAN, etc.)
+    const ua = navigator.userAgent || navigator.vendor || (window as unknown as { opera?: string }).opera || '';
+    const isEmbedded = /FBAN|FBAV|Instagram|WhatsApp|Line|MicroMessenger|WebView|[^\s]+wv\b/i.test(ua);
+    this.embeddedBrowserWarning.set(isEmbedded);
 
     try {
       const L = await import('leaflet');
@@ -177,13 +214,13 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
 
       const pos = this.vanPosition();
       const centerLat = pos?.lat ?? -23.3647;
-      const centerLng = pos?.lng ?? -46.7408;
+      const centerLng = pos?.lng ?? -46.7405;
 
       this.map = L.map(this.mapContainer.nativeElement, {
         zoomControl: true,
-      }).setView([centerLat, centerLng], 14);
+      }).setView([centerLat, centerLng], 13);
 
-      L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
         maxZoom: 19,
         attribution: '&copy; OpenStreetMap',
       }).addTo(this.map);
@@ -201,7 +238,7 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
         this.map?.invalidateSize();
       }, 150);
     } catch {
-      // Ignore map init failure silently
+      // Ignore map init failure gracefully
     }
   }
 
@@ -219,13 +256,85 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
     this.stopMarkers = [];
   }
 
+  toggleDiagnostics(): void {
+    this.showDiagnostics.update((v: boolean) => !v);
+  }
+
+  isEmbeddedBrowser(): boolean {
+    return this.embeddedBrowserWarning();
+  }
+
+  copyCurrentLink(): void {
+    if (!isPlatformBrowser(this.platformId)) return;
+    const url = window.location.href;
+    void navigator.clipboard.writeText(url).catch(() => undefined);
+  }
+
+  gpsStatusClass(): string {
+    const perm = this.permissionState();
+    if (perm === 'denied' || this.gpsError() || this.gpsInsertError()) {
+      return 'bg-[#FF6B6B]/15 border-[#FF6B6B]/30 text-red-800 dark:text-red-200';
+    }
+    if (this.lastGpsText()) {
+      return 'bg-[#22C55E]/15 border-[#22C55E]/30 text-emerald-900 dark:text-emerald-200';
+    }
+    return 'bg-[#FFC83D]/25 border-amber-300/60 text-[#1E293B] dark:text-amber-100';
+  }
+
+  gpsStatusIcon(): string {
+    const perm = this.permissionState();
+    if (perm === 'denied' || this.gpsError() || this.gpsInsertError()) {
+      return 'gps_off';
+    }
+    if (this.lastGpsText()) {
+      return 'gps_fixed';
+    }
+    return 'gps_not_fixed';
+  }
+
+  gpsStatusTitle(): string {
+    const perm = this.permissionState();
+    if (perm === 'denied') {
+      return 'Localização bloqueada. Toque no cadeado ao lado do endereço > Permissões > Localização > Permitir';
+    }
+    if (this.gpsError()) {
+      return this.gpsError()!;
+    }
+    if (this.gpsInsertError()) {
+      return this.gpsInsertError()!;
+    }
+    if (this.lastGpsText()) {
+      const offline =
+        this.pendingGpsCount() > 0 ? ` (${this.pendingGpsCount()} em fila offline)` : '';
+      return `GPS ativo, enviado às ${this.lastGpsText()}${offline}`;
+    }
+    if (perm === 'prompt') {
+      return 'GPS pausado aguardando ativação.';
+    }
+    return 'Aguardando sinal...';
+  }
+
+  gpsStatusHint(): string | null {
+    const perm = this.permissionState();
+    if (perm === 'denied') {
+      return 'Após permitir no navegador, toque em Tentar novamente.';
+    }
+    return null;
+  }
+
+  showActivateButton(): boolean {
+    return this.permissionState() === 'prompt' && !this.lastGpsText();
+  }
+
+  showRetryButton(): boolean {
+    return (
+      this.permissionState() === 'denied' || Boolean(this.gpsError() || this.gpsInsertError())
+    );
+  }
+
   centerOnVan(): void {
     const pos = this.vanPosition();
-    if (!pos || !this.map) {
-      this.centerFeedback.set('Aguardando primeira leitura do GPS para centralizar.');
-      return;
-    }
-    this.centerFeedback.set(null);
+    if (!pos || !this.map) return;
     this.map.setView([pos.lat, pos.lng], Math.max(this.map.getZoom(), 16), {
       animate: true,
     });
@@ -303,12 +412,8 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
     const map = this.map;
     if (!L || !map) return;
 
-    const boundsPoints: [number, number][] = [];
-
-    // 1. Van Marker
     if (pos) {
       const latLng = L.latLng(pos.lat, pos.lng);
-      boundsPoints.push([pos.lat, pos.lng]);
       if (this.vanMarker) {
         this.vanMarker.setLatLng(latLng);
       } else {
@@ -322,9 +427,13 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
           .bindPopup('<strong>Sua van (ao vivo)</strong>')
           .addTo(map);
       }
+
+      if (!this.hasCenteredOnce) {
+        this.hasCenteredOnce = true;
+        map.setView(latLng, 15, { animate: true });
+      }
     }
 
-    // 2. School Markers (from rota_escolas with lat/lng)
     for (const m of this.schoolMarkers) {
       m.remove();
     }
@@ -335,7 +444,6 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
     );
     for (const rel of rotaEscolas) {
       if (rel.lat != null && rel.lng != null && rel.escolas?.nome) {
-        boundsPoints.push([rel.lat, rel.lng]);
         const schoolIcon = L.divIcon({
           className: 'vankids-driver-school-marker',
           html: '<div style="background:#7C3AED;color:#ffffff;width:36px;height:36px;border-radius:9999px;display:flex;align-items:center;justify-content:center;border:2.5px solid #ffffff;box-shadow:0 4px 12px rgba(124,58,237,0.4);"><span class="material-icons" style="font-size:19px;">school</span></div>',
@@ -349,7 +457,6 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
       }
     }
 
-    // 3. Stop Markers (paradas with lat/lng, colored by boarding status + student name popup)
     for (const m of this.stopMarkers) {
       m.remove();
     }
@@ -358,7 +465,6 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
     const stops = [...(rota?.paradas ?? [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
     for (const stop of stops) {
       if (stop.lat != null && stop.lng != null) {
-        boundsPoints.push([stop.lat, stop.lng]);
         const meta = this.getStopColorAndLabel(stop, vinculos, presencas);
         const stopIcon = L.divIcon({
           className: 'vankids-driver-stop-marker',
@@ -380,22 +486,6 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
           )
           .addTo(map);
         this.stopMarkers.push(marker);
-      }
-    }
-
-    // Fit bounds when starting or switching route
-    const currentRotaId = rota?.id ?? null;
-    if (this.lastFittedRotaId !== currentRotaId) {
-      this.lastFittedRotaId = currentRotaId;
-      this.hasFittedInitialBounds = false;
-    }
-
-    if (!this.hasFittedInitialBounds && boundsPoints.length > 0) {
-      this.hasFittedInitialBounds = true;
-      if (boundsPoints.length === 1) {
-        map.setView(boundsPoints[0], 15);
-      } else {
-        map.fitBounds(boundsPoints, { padding: [40, 40], maxZoom: 16 });
       }
     }
   }
