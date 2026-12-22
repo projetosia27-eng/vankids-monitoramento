@@ -18,6 +18,14 @@ import { Escola, Parada, Posicao, Rota } from '../../models/vankids.models';
 import { supabase } from '../../../lib/supabase';
 import { APP_VERSION } from '../../constants/vankids.constants';
 import { formatTimeShort } from '../../utils/error-messages';
+import {
+  LeafletLib,
+  MapStageError,
+  formatMapStageError,
+  isValidCoord,
+  lista,
+  loadLeaflet,
+} from '../../utils/leaflet-helpers';
 
 
 @Component({
@@ -36,6 +44,43 @@ import { formatTimeShort } from '../../utils/error-messages';
       [class.sm:h-96]="!fullScreen() && !absoluteFill()"
     >
       <div #mapContainer class="w-full h-full z-10" style="width: 100%; height: 100%; position: relative;"></div>
+
+      <!-- Map Error Overlay if "criar mapa" failed -->
+      @if (fatalMapError(); as err) {
+        <div class="absolute inset-0 z-30 bg-slate-900/90 text-white p-6 flex flex-col items-center justify-center text-center space-y-3">
+          <mat-icon class="text-[36px] text-red-400">error_outline</mat-icon>
+          <div class="font-display font-bold text-base">Não foi possível abrir o mapa</div>
+          <div class="text-xs font-bold text-amber-300">Etapa: {{ err.stage }}</div>
+          <div class="text-xs text-slate-200 max-w-sm break-words">{{ err.message }}</div>
+          @if (err.stackLines.length > 0) {
+            <pre class="text-[10px] text-slate-400 font-mono text-left max-w-full overflow-x-auto bg-slate-950/70 p-2 rounded-xl">{{ err.stackLines.join('\n') }}</pre>
+          }
+          <div class="text-[10px] text-slate-400 font-mono">Versão: {{ APP_VERSION }}</div>
+          <button
+            type="button"
+            (click)="retryMapInit()"
+            class="btn-tactile min-h-[40px] px-5 rounded-xl bg-amber-500 text-white font-extrabold text-xs shadow-md"
+          >
+            Tentar de novo
+          </button>
+        </div>
+      } @else if (stageErrors().length > 0) {
+        <div class="absolute top-16 left-3 right-3 z-30 bg-slate-900/92 text-white p-3 rounded-2xl border border-red-400/50 shadow-lg text-[11px] space-y-1 max-w-md mx-auto">
+          @let lastErr = stageErrors()[stageErrors().length - 1];
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0">
+              <div class="font-bold text-amber-300">Erro na etapa: {{ lastErr.stage }}</div>
+              <div class="text-slate-200 break-words">{{ lastErr.message }}</div>
+            </div>
+            <button type="button" (click)="clearStageErrors()" class="text-slate-400 hover:text-white shrink-0" aria-label="Fechar aviso">
+              <mat-icon class="text-[16px]">close</mat-icon>
+            </button>
+          </div>
+          @if (lastErr.stackLines.length > 0) {
+            <pre class="text-[10px] text-slate-400 font-mono overflow-x-auto bg-slate-950/70 p-1.5 rounded-lg">{{ lastErr.stackLines.join('\n') }}</pre>
+          }
+        </div>
+      }
 
       <!-- Toast / Notice Overlay -->
       @if (toastMsg(); as toast) {
@@ -93,6 +138,24 @@ import { formatTimeShort } from '../../utils/error-messages';
             <div><strong>Tiles Carregados:</strong> {{ loadedTilesCount() }}</div>
             <div><strong>Erros de Tiles:</strong> <span class="text-orange-400">{{ tileErrorCount() }}</span></div>
             <div><strong>Último Erro:</strong> <span class="text-red-400">{{ mapError() ?? 'Nenhum' }}</span></div>
+            @if (fatalMapError(); as ferr) {
+              <div class="mt-1 p-2 rounded-xl bg-red-950/60 border border-red-500/40 space-y-1">
+                <div class="text-amber-300 font-bold">Etapa: {{ ferr.stage }}</div>
+                <div class="text-red-200 break-words">{{ ferr.message }}</div>
+                @if (ferr.stackLines.length > 0) {
+                  <pre class="text-[10px] text-slate-300 overflow-x-auto whitespace-pre-wrap">{{ ferr.stackLines.join('\n') }}</pre>
+                }
+              </div>
+            }
+            @for (serr of stageErrors(); track serr.stage + serr.message) {
+              <div class="mt-1 p-2 rounded-xl bg-red-950/60 border border-red-500/40 space-y-1">
+                <div class="text-amber-300 font-bold">Etapa: {{ serr.stage }}</div>
+                <div class="text-red-200 break-words">{{ serr.message }}</div>
+                @if (serr.stackLines.length > 0) {
+                  <pre class="text-[10px] text-slate-300 overflow-x-auto whitespace-pre-wrap">{{ serr.stackLines.join('\n') }}</pre>
+                }
+              </div>
+            }
           </div>
         }
       </div>
@@ -113,7 +176,7 @@ export class MapComponent implements AfterViewInit, OnDestroy {
 
   private platformId = inject(PLATFORM_ID);
   private map: import('leaflet').Map | null = null;
-  private leafletModule: typeof import('leaflet') | null = null;
+  private leafletModule: LeafletLib | null = null;
   private vanMarker: import('leaflet').Marker | null = null;
   private homeMarker: import('leaflet').Marker | null = null;
   private schoolMarker: import('leaflet').Marker | null = null;
@@ -137,6 +200,8 @@ export class MapComponent implements AfterViewInit, OnDestroy {
   public loadedTilesCount = signal<number>(0);
   public tileErrorCount = signal<number>(0);
   public mapError = signal<string | null>(null);
+  public fatalMapError = signal<MapStageError | null>(null);
+  public stageErrors = signal<MapStageError[]>([]);
   private consecutiveTileErrors = 0;
   private usingCartoFallback = false;
 
@@ -185,17 +250,79 @@ export class MapComponent implements AfterViewInit, OnDestroy {
     });
   }
 
+  private recordStageError(stage: string, err: unknown, fatal = false): MapStageError {
+    const formatted = formatMapStageError(stage, err);
+    this.mapError.set(`${formatted.stage}: ${formatted.message}`);
+    if (fatal) {
+      this.fatalMapError.set(formatted);
+    } else {
+      this.stageErrors.update((prev) => {
+        const filtered = prev.filter((item) => item.stage !== stage);
+        return [...filtered, formatted];
+      });
+    }
+    return formatted;
+  }
+
+  private clearStageError(stage: string): void {
+    this.stageErrors.update((prev) => prev.filter((item) => item.stage !== stage));
+  }
+
+  clearStageErrors(): void {
+    this.stageErrors.set([]);
+  }
+
+  retryMapInit(): void {
+    this.mapError.set(null);
+    this.fatalMapError.set(null);
+    this.stageErrors.set([]);
+    if (this.map) {
+      try {
+        const m = this.map as unknown as { stop(): void; off(): void; remove(): void };
+        m.stop();
+        m.off();
+        m.remove();
+      } catch {
+        // ignore
+      }
+      this.map = null;
+    }
+    const el = this.mapContainer?.nativeElement as unknown as { _leaflet_id?: unknown } | undefined;
+    if (el?._leaflet_id) {
+      el._leaflet_id = undefined;
+    }
+    this.currentTileLayer = null;
+    this.vanMarker = null;
+    this.homeMarker = null;
+    this.schoolMarker = null;
+    this.routeLine = null;
+    this.stopMarkers = [];
+    setTimeout(() => {
+      void this.initMap();
+    }, 100);
+  }
+
   private async initMap(): Promise<void> {
     if (!isPlatformBrowser(this.platformId) || !this.mapContainer?.nativeElement) return;
     if (this.map) return;
 
     this.mapError.set(null);
+    this.fatalMapError.set(null);
+    this.stageErrors.set([]);
 
+    const el = this.mapContainer.nativeElement;
+    const initialPos = this.vanPosition() || this.latestFetchedPos();
+    const initialStop = this.childParada();
+    const initialSchool = this.school();
+
+    let L: LeafletLib;
+    let mapInstance: import('leaflet').Map;
+
+    // Etapa 1: criar mapa
     try {
-      const L = await import('leaflet');
+      L = await loadLeaflet();
       this.leafletModule = L;
 
-      const el = this.mapContainer.nativeElement;
       if (this.map) {
         try {
           const m = this.map as unknown as { stop(): void; off(): void; remove(): void };
@@ -215,13 +342,22 @@ export class MapComponent implements AfterViewInit, OnDestroy {
       this.containerWidth.set(el.clientWidth || 320);
       this.containerHeight.set(el.clientHeight || 320);
 
-      const initialPos = this.vanPosition() || this.latestFetchedPos();
-      const initialStop = this.childParada();
-      const initialSchool = this.school();
-      const centerLat = initialPos?.lat ?? initialStop?.lat ?? initialSchool?.lat ?? -23.3647;
-      const centerLng = initialPos?.lng ?? initialStop?.lng ?? initialSchool?.lng ?? -46.7405;
+      const centerLat = isValidCoord(initialPos?.lat)
+        ? initialPos.lat
+        : isValidCoord(initialStop?.lat)
+          ? initialStop.lat
+          : isValidCoord(initialSchool?.lat)
+            ? initialSchool.lat
+            : -23.3647;
+      const centerLng = isValidCoord(initialPos?.lng)
+        ? initialPos.lng
+        : isValidCoord(initialStop?.lng)
+          ? initialStop.lng
+          : isValidCoord(initialSchool?.lng)
+            ? initialSchool.lng
+            : -46.7405;
 
-      const mapInstance = L.map(el, {
+      mapInstance = L.map(el, {
         zoomControl: true,
         zoomAnimation: false,
         fadeAnimation: false,
@@ -229,44 +365,50 @@ export class MapComponent implements AfterViewInit, OnDestroy {
       }).setView([centerLat, centerLng], 13);
 
       this.map = mapInstance;
-      this.setupTileLayer(L, mapInstance);
-
-      if (typeof ResizeObserver !== 'undefined') {
-        this.resizeObserver = new ResizeObserver((entries) => {
-          for (const entry of entries) {
-            const w = entry.contentRect.width;
-            const h = entry.contentRect.height;
-            this.containerWidth.set(Math.round(w));
-            this.containerHeight.set(Math.round(h));
-          }
-          this.triggerInvalidateSize();
-        });
-        this.resizeObserver.observe(el);
-      }
-
-      this.syncMapLayers(initialPos, initialStop, initialSchool, this.allStops());
-
-      // Invalidate size at 100ms and 400ms after mount
-      setTimeout(() => this.triggerInvalidateSize(), 100);
-      setTimeout(() => this.triggerInvalidateSize(), 400);
     } catch (e) {
-      const msg = (e as Error)?.message || String(e);
-      console.error('Erro ao inicializar o mapa do pai:', msg, e);
-      this.mapError.set(msg);
+      this.recordStageError('criar mapa', e, true);
+      return;
     }
+
+    // Etapa 2: camada de tiles
+    try {
+      this.setupTileLayer(L, mapInstance);
+      this.clearStageError('camada de tiles');
+    } catch (e) {
+      this.recordStageError('camada de tiles', e, false);
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver((entries) => {
+        for (const entry of entries) {
+          const w = entry.contentRect.width;
+          const h = entry.contentRect.height;
+          this.containerWidth.set(Math.round(w));
+          this.containerHeight.set(Math.round(h));
+        }
+        this.triggerInvalidateSize();
+      });
+      this.resizeObserver.observe(el);
+    }
+
+    this.syncMapLayers(initialPos, initialStop, initialSchool, this.allStops());
+
+    // Invalidate size at 100ms and 400ms after mount
+    setTimeout(() => this.triggerInvalidateSize(), 100);
+    setTimeout(() => this.triggerInvalidateSize(), 400);
   }
 
   private triggerInvalidateSize(): void {
     if (this.map && typeof this.map.getContainer === 'function' && this.map.getContainer()) {
       try {
         this.map.invalidateSize(true);
-      } catch {
-        // ignore
+      } catch (e) {
+        this.recordStageError('ajustar zoom', e, false);
       }
     }
   }
 
-  private setupTileLayer(L: typeof import('leaflet'), mapInstance: import('leaflet').Map): void {
+  private setupTileLayer(L: LeafletLib, mapInstance: import('leaflet').Map): void {
     if (this.currentTileLayer) {
       this.currentTileLayer.remove();
       this.currentTileLayer = null;
@@ -298,7 +440,11 @@ export class MapComponent implements AfterViewInit, OnDestroy {
       this.consecutiveTileErrors++;
       if (this.consecutiveTileErrors >= 5 && !this.usingCartoFallback) {
         this.usingCartoFallback = true;
-        this.setupTileLayer(L, mapInstance);
+        try {
+          this.setupTileLayer(L, mapInstance);
+        } catch (err) {
+          this.recordStageError('camada de tiles', err, false);
+        }
       }
     });
 
@@ -343,15 +489,22 @@ export class MapComponent implements AfterViewInit, OnDestroy {
       this.latestFetchedPos.set({ ...data, rota_id: rId } as Posicao);
       this.activePositionTime.set(data.criado_em);
 
-      if (this.map && this.leafletModule) {
+      if (this.map && this.leafletModule && isValidCoord(data.lat) && isValidCoord(data.lng)) {
         const L = this.leafletModule;
         const latLng = L.latLng(data.lat, data.lng);
-        this.map.flyTo(latLng, 16, { animate: true, duration: 1.0 });
-        this.updateVanMarker(data.lat, data.lng);
-
-        const timeStr = formatTimeShort(data.criado_em);
-        if (this.vanMarker) {
-          this.vanMarker.bindPopup(`<strong>Van · atualizado às ${timeStr}</strong>`).openPopup();
+        try {
+          this.map.setView(latLng, 16, { animate: false });
+        } catch (zoomErr) {
+          this.recordStageError('ajustar zoom', zoomErr, false);
+        }
+        try {
+          this.updateVanMarker(data.lat, data.lng);
+          const timeStr = formatTimeShort(data.criado_em);
+          if (this.vanMarker) {
+            this.vanMarker.bindPopup(`<strong>Van · atualizado às ${timeStr}</strong>`).openPopup();
+          }
+        } catch (markerErr) {
+          this.recordStageError('marcador da van', markerErr, false);
         }
       }
 
@@ -444,6 +597,7 @@ export class MapComponent implements AfterViewInit, OnDestroy {
     const L = this.leafletModule;
     if (!this.map || !L) return;
 
+    const safeStops = lista(stops);
     const rot = this.rota();
     if (!rot || !rot.ativa) {
       this.mapStatusMessage.set('A van ainda não saiu');
@@ -453,72 +607,90 @@ export class MapComponent implements AfterViewInit, OnDestroy {
       this.mapStatusMessage.set(`Van atualizada às ${formatTimeShort(pos.criado_em)}`);
     }
 
-    if (pos) {
-      this.updateVanMarker(pos.lat, pos.lng);
-    }
-
-    if (stop?.lat != null && stop?.lng != null) {
-      this.updateHomeMarker(stop.lat, stop.lng, stop.nome);
-    }
-
-    if (school?.lat != null && school?.lng != null) {
-      this.updateSchoolMarker(school.lat, school.lng, school.nome);
-    }
-
-    for (const m of this.stopMarkers) {
-      m.remove();
-    }
-    this.stopMarkers = [];
-    for (const s of stops) {
-      if (s.lat != null && s.lng != null) {
-        const stopPin = L.divIcon({
-          className: 'vankids-stop-pin',
-          html: `<div style="background:#3B82F6;color:#ffffff;width:28px;height:28px;border-radius:9999px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;border:2px solid #ffffff;box-shadow:0 4px 10px rgba(0,0,0,0.2);">${s.ordem}</div>`,
-          iconSize: [28, 28],
-          iconAnchor: [14, 14],
-        });
-        const marker = L.marker([s.lat, s.lng], { icon: stopPin })
-          .bindTooltip(`${s.ordem}. ${s.nome}`, { direction: 'top' })
-          .addTo(this.map);
-        this.stopMarkers.push(marker);
+    // Etapa: marcador da van
+    try {
+      if (pos && isValidCoord(pos.lat) && isValidCoord(pos.lng)) {
+        this.updateVanMarker(pos.lat, pos.lng);
       }
+      this.clearStageError('marcador da van');
+    } catch (e) {
+      this.recordStageError('marcador da van', e, false);
     }
 
-    const points: [number, number][] = [];
-    if (stop?.lat != null && stop?.lng != null) {
-      points.push([stop.lat, stop.lng]);
-    } else {
-      for (const s of stops) {
-        if (s.lat != null && s.lng != null) {
-          points.push([s.lat, s.lng]);
+    // Etapa: pinos das escolas
+    try {
+      if (school && isValidCoord(school.lat) && isValidCoord(school.lng)) {
+        this.updateSchoolMarker(school.lat, school.lng, school.nome);
+      }
+      this.clearStageError('pinos das escolas');
+    } catch (e) {
+      this.recordStageError('pinos das escolas', e, false);
+    }
+
+    // Etapa: pinos das paradas
+    try {
+      if (stop && isValidCoord(stop.lat) && isValidCoord(stop.lng)) {
+        this.updateHomeMarker(stop.lat, stop.lng, stop.nome);
+      }
+
+      for (const m of this.stopMarkers) {
+        m.remove();
+      }
+      this.stopMarkers = [];
+      for (const s of safeStops) {
+        if (isValidCoord(s.lat) && isValidCoord(s.lng)) {
+          const stopPin = L.divIcon({
+            className: 'vankids-stop-pin',
+            html: `<div style="background:#3B82F6;color:#ffffff;width:28px;height:28px;border-radius:9999px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:12px;border:2px solid #ffffff;box-shadow:0 4px 10px rgba(0,0,0,0.2);">${s.ordem}</div>`,
+            iconSize: [28, 28],
+            iconAnchor: [14, 14],
+          });
+          const marker = L.marker([s.lat, s.lng], { icon: stopPin })
+            .bindTooltip(`${s.ordem}. ${s.nome}`, { direction: 'top' })
+            .addTo(this.map);
+          this.stopMarkers.push(marker);
         }
       }
-    }
-    if (pos) {
-      points.push([pos.lat, pos.lng]);
-    }
-    if (school?.lat != null && school?.lng != null) {
-      points.push([school.lat, school.lng]);
-    }
 
-    if (this.routeLine) {
-      this.routeLine.remove();
-      this.routeLine = null;
-    }
+      const points: [number, number][] = [];
+      if (stop && isValidCoord(stop.lat) && isValidCoord(stop.lng)) {
+        points.push([stop.lat, stop.lng]);
+      } else {
+        for (const s of safeStops) {
+          if (isValidCoord(s.lat) && isValidCoord(s.lng)) {
+            points.push([s.lat, s.lng]);
+          }
+        }
+      }
+      if (pos && isValidCoord(pos.lat) && isValidCoord(pos.lng)) {
+        points.push([pos.lat, pos.lng]);
+      }
+      if (school && isValidCoord(school.lat) && isValidCoord(school.lng)) {
+        points.push([school.lat, school.lng]);
+      }
 
-    if (points.length >= 2) {
-      this.routeLine = L.polyline(points, {
-        color: '#3B82F6',
-        weight: 4,
-        opacity: 0.85,
-        dashArray: '8, 8',
-      }).addTo(this.map);
+      if (this.routeLine) {
+        this.routeLine.remove();
+        this.routeLine = null;
+      }
+
+      if (points.length >= 2) {
+        this.routeLine = L.polyline(points, {
+          color: '#3B82F6',
+          weight: 4,
+          opacity: 0.85,
+          dashArray: '8, 8',
+        }).addTo(this.map);
+      }
+      this.clearStageError('pinos das paradas');
+    } catch (e) {
+      this.recordStageError('pinos das paradas', e, false);
     }
   }
 
   private updateVanMarker(lat: number, lng: number): void {
     const L = this.leafletModule;
-    if (!this.map || !L) return;
+    if (!this.map || !L || !isValidCoord(lat) || !isValidCoord(lng)) return;
 
     const targetLatLng = L.latLng(lat, lng);
     if (this.vanMarker) {
@@ -535,7 +707,11 @@ export class MapComponent implements AfterViewInit, OnDestroy {
 
     if (!this.hasCenteredOnBoarded) {
       this.hasCenteredOnBoarded = true;
-      this.map.flyTo(targetLatLng, 16, { animate: true, duration: 1.0 });
+      try {
+        this.map.setView(targetLatLng, 16, { animate: false });
+      } catch (e) {
+        this.recordStageError('ajustar zoom', e, false);
+      }
     }
   }
 

@@ -13,6 +13,13 @@ import {
 } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import { MatIconModule } from '@angular/material/icon';
+import {
+  LeafletLib,
+  MapStageError,
+  formatMapStageError,
+  isValidCoord,
+  loadLeaflet,
+} from '../../utils/leaflet-helpers';
 
 @Component({
   selector: 'app-location-picker-modal',
@@ -40,10 +47,20 @@ import { MatIconModule } from '@angular/material/icon';
           </button>
         </div>
 
-        <div
-          #mapEl
-          class="w-full h-72 sm:h-80 rounded-2xl overflow-hidden border border-amber-200/70 dark:border-slate-700 bg-amber-50 dark:bg-slate-800"
-        ></div>
+        <div class="relative w-full h-72 sm:h-80 rounded-2xl overflow-hidden border border-amber-200/70 dark:border-slate-700 bg-amber-50 dark:bg-slate-800">
+          <div #mapEl class="w-full h-full"></div>
+
+          @if (stageError(); as err) {
+            <div class="absolute inset-0 z-30 bg-slate-900/90 text-white p-4 flex flex-col items-center justify-center text-center space-y-2">
+              <mat-icon class="text-[30px] text-red-400">error_outline</mat-icon>
+              <div class="font-bold text-xs text-amber-300">Etapa: {{ err.stage }}</div>
+              <div class="text-xs text-slate-200 max-w-sm break-words">{{ err.message }}</div>
+              @if (err.stackLines.length > 0) {
+                <pre class="text-[10px] text-slate-400 font-mono text-left max-w-full overflow-x-auto bg-slate-950/70 p-2 rounded-xl">{{ err.stackLines.join('\n') }}</pre>
+              }
+            </div>
+          }
+        </div>
 
         <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
           @if (selectedLat() !== null && selectedLng() !== null) {
@@ -104,57 +121,102 @@ export class LocationPickerModalComponent implements AfterViewInit, OnDestroy {
   private platformId = inject(PLATFORM_ID);
   private map: import('leaflet').Map | null = null;
   private marker: import('leaflet').Marker | null = null;
-  private leafletLib: typeof import('leaflet') | null = null;
+  private leafletLib: LeafletLib | null = null;
 
   public selectedLat = signal<number | null>(null);
   public selectedLng = signal<number | null>(null);
   public locating = signal<boolean>(false);
   public geoError = signal<string | null>(null);
+  public stageError = signal<MapStageError | null>(null);
 
   async ngAfterViewInit(): Promise<void> {
-    if (!isPlatformBrowser(this.platformId) || !this.mapEl) return;
+    if (!isPlatformBrowser(this.platformId) || !this.mapEl?.nativeElement) return;
+    this.stageError.set(null);
 
-    const L = await import('leaflet');
-    this.leafletLib = L;
-
+    const el = this.mapEl.nativeElement;
     const initLat = this.initialLat();
     const initLng = this.initialLng();
-    const centerLat = initLat ?? -23.3647;
-    const centerLng = initLng ?? -46.7408;
+    const hasInit = isValidCoord(initLat) && isValidCoord(initLng);
+    const centerLat = hasInit ? initLat : -23.3647;
+    const centerLng = hasInit ? initLng : -46.7405;
 
-    this.map = L.map(this.mapEl.nativeElement, {
-      center: [centerLat, centerLng],
-      zoom: initLat !== null && initLng !== null ? 16 : 13,
-      zoomControl: true,
-    });
+    let L: LeafletLib;
+    let mapInstance: import('leaflet').Map;
 
-    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-      attribution: '&copy; OpenStreetMap',
-      maxZoom: 19,
-    }).addTo(this.map);
+    try {
+      L = await loadLeaflet();
+      this.leafletLib = L;
 
-    if (initLat !== null && initLng !== null) {
-      this.placeMarker(initLat, initLng);
+      const containerEl = el as unknown as { _leaflet_id?: unknown };
+      if (containerEl._leaflet_id) {
+        containerEl._leaflet_id = undefined;
+      }
+
+      mapInstance = L.map(el, {
+        center: [centerLat, centerLng],
+        zoom: hasInit ? 16 : 13,
+        zoomControl: true,
+        zoomAnimation: false,
+        fadeAnimation: false,
+        markerZoomAnimation: false,
+      });
+      this.map = mapInstance;
+    } catch (err) {
+      this.stageError.set(formatMapStageError('criar mapa', err));
+      return;
     }
 
-    this.map.on('click', (event: import('leaflet').LeafletMouseEvent) => {
-      this.placeMarker(event.latlng.lat, event.latlng.lng);
+    try {
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        attribution: '&copy; OpenStreetMap',
+        maxZoom: 19,
+      }).addTo(mapInstance);
+    } catch (err) {
+      formatMapStageError('camada de tiles', err);
+    }
+
+    if (hasInit) {
+      try {
+        this.placeMarker(initLat, initLng);
+      } catch (err) {
+        formatMapStageError('marcador da van', err);
+      }
+    }
+
+    mapInstance.on('click', (event: import('leaflet').LeafletMouseEvent) => {
+      try {
+        this.placeMarker(event.latlng.lat, event.latlng.lng);
+      } catch (err) {
+        formatMapStageError('marcador da van', err);
+      }
     });
 
     setTimeout(() => {
-      this.map?.invalidateSize();
-    }, 120);
+      try {
+        this.map?.invalidateSize(true);
+      } catch (err) {
+        formatMapStageError('ajustar zoom', err);
+      }
+    }, 150);
   }
 
   ngOnDestroy(): void {
     if (this.map) {
-      this.map.remove();
+      try {
+        const m = this.map as unknown as { stop(): void; off(): void; remove(): void };
+        m.stop();
+        m.off();
+        m.remove();
+      } catch {
+        // ignore
+      }
       this.map = null;
     }
     this.marker = null;
   }
 
   private placeMarker(lat: number, lng: number): void {
+    if (!isValidCoord(lat) || !isValidCoord(lng)) return;
     const roundedLat = Number(lat.toFixed(6));
     const roundedLng = Number(lng.toFixed(6));
     this.selectedLat.set(roundedLat);
@@ -187,7 +249,11 @@ export class LocationPickerModalComponent implements AfterViewInit, OnDestroy {
     navigator.geolocation.getCurrentPosition(
       (pos) => {
         this.placeMarker(pos.coords.latitude, pos.coords.longitude);
-        this.map?.setView([pos.coords.latitude, pos.coords.longitude], 16, { animate: true });
+        try {
+          this.map?.setView([pos.coords.latitude, pos.coords.longitude], 16, { animate: false });
+        } catch (err) {
+          formatMapStageError('ajustar zoom', err);
+        }
         this.locating.set(false);
       },
       () => {

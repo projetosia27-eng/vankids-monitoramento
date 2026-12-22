@@ -40,6 +40,7 @@ import {
   showBackgroundNotification,
   unlockAlertsAndNotifications,
 } from '../../utils/sound';
+import { lista } from '../../utils/leaflet-helpers';
 import { MapComponent } from '../map/map';
 import { VanMascotComponent } from '../van-mascot/van-mascot';
 import { ConfettiComponent } from '../confetti/confetti';
@@ -1614,7 +1615,7 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
 
   getEscolasDaRota(rota?: Rota | null): Escola[] {
     if (!rota) return [];
-    return [...(rota.rota_escolas ?? [])]
+    return lista(rota.rota_escolas)
       .sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0))
       .map((re) => re.escolas)
       .filter((esc): esc is NonNullable<typeof esc> => Boolean(esc?.id && esc?.nome));
@@ -1626,7 +1627,7 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
 
   private getRouteSchoolIds(rota?: Rota | null): string[] {
     if (!rota) return [];
-    return [...(rota.rota_escolas ?? [])]
+    return lista(rota.rota_escolas)
       .sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0))
       .map((rel) => rel.escola_id || rel.escolas?.id || '')
       .filter(Boolean);
@@ -2324,9 +2325,10 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
       const rota = await this.vanKids.buscarRotaPorCodigo(codigo);
       if (rota) {
         this.previewRotaConvite.set(rota);
-        this.paradasConvite.set(rota.paradas ?? []);
-        if (rota.paradas && rota.paradas.length > 0) {
-          this.conviteForm.patchValue({ parada_id: rota.paradas[0].id });
+        const paradas = lista(rota.paradas);
+        this.paradasConvite.set(paradas);
+        if (paradas.length > 0) {
+          this.conviteForm.patchValue({ parada_id: paradas[0].id });
         }
       } else {
         this.showToast('Código pronto para envio.');

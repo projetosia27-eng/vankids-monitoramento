@@ -40,6 +40,7 @@ import {
   APP_VERSION,
 } from '../../constants/vankids.constants';
 import { playSoundAndVibrate } from '../../utils/sound';
+import { lista } from '../../utils/leaflet-helpers';
 import { DriverRouteMapComponent } from '../driver-route-map/driver-route-map';
 import { VanMascotComponent } from '../van-mascot/van-mascot';
 import { ConfettiComponent } from '../confetti/confetti';
@@ -1506,7 +1507,7 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     const rota = this.selectedRoute();
     const orderMap = new Map<string, { nome: string; ordem: number }>();
 
-    const rotaEscolas = [...(rota?.rota_escolas ?? [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
+    const rotaEscolas = lista(rota?.rota_escolas).sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
     for (const rel of rotaEscolas) {
       const id = rel.escolas?.id || rel.escola_id;
       const nome = rel.escolas?.nome;
@@ -2452,7 +2453,7 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
 
   getParadasForRoute(rotaId: string): Parada[] {
     const rota = this.rotas().find((r) => r.id === rotaId);
-    return [...(rota?.paradas ?? [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
+    return lista(rota?.paradas).sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0));
   }
 
   getSelectedPendingParada(vinculo: Vinculo): string {
@@ -2559,7 +2560,7 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     lng: number | null;
     hasLocation: boolean;
   }[] {
-    return [...(rota.rota_escolas ?? [])]
+    return lista(rota?.rota_escolas)
       .sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0))
       .filter((re) => Boolean(re.escolas?.id && re.escolas?.nome))
       .map((re) => {
@@ -2692,7 +2693,7 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
           r.id === rotaId
             ? {
                 ...r,
-                rota_escolas: (r.rota_escolas ?? []).map((re) =>
+                rota_escolas: lista(r.rota_escolas).map((re) =>
                   (re.escola_id || re.escolas?.id) === escolaId ? { ...re, lat, lng } : re
                 ),
               }

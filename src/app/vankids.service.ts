@@ -19,6 +19,7 @@ import {
   Vinculo,
 } from './models/vankids.models';
 import { formatRpcError, formatSupabaseError, getTodayIsoDate } from './utils/error-messages';
+import { lista } from './utils/leaflet-helpers';
 
 @Injectable({
   providedIn: 'root',
@@ -213,8 +214,8 @@ export class VanKidsService {
   private normalizeRota(rota: Rota): Rota {
     return {
       ...rota,
-      rota_escolas: [...(rota.rota_escolas ?? [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0)),
-      paradas: [...(rota.paradas ?? [])].sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0)),
+      rota_escolas: lista(rota?.rota_escolas).sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0)),
+      paradas: lista(rota?.paradas).sort((a, b) => (a.ordem ?? 0) - (b.ordem ?? 0)),
     };
   }
 
@@ -230,7 +231,7 @@ export class VanKidsService {
       .order('ordem', { referencedTable: 'rota_escolas', ascending: true });
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar rotas.'));
-    return ((data ?? []) as unknown as Rota[]).map((r) => this.normalizeRota(r));
+    return lista(data as unknown as Rota | Rota[] | null).map((r) => this.normalizeRota(r));
   }
 
   async getRotaEscolas(rotaId: string): Promise<RotaEscola[]> {
@@ -241,7 +242,7 @@ export class VanKidsService {
       .order('ordem', { ascending: true });
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar escolas da rota.'));
-    return (data ?? []) as unknown as RotaEscola[];
+    return lista(data as unknown as RotaEscola | RotaEscola[] | null);
   }
 
   async updateRotaEscolaLocation(
@@ -427,7 +428,7 @@ export class VanKidsService {
       .order('ordem', { ascending: true });
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar paradas.'));
-    return (data ?? []) as unknown as Parada[];
+    return lista(data as unknown as Parada | Parada[] | null);
   }
 
   async createParada(payload: {
@@ -509,7 +510,7 @@ export class VanKidsService {
       .eq('rota_id', rotaId);
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar vínculos da rota.'));
-    return (data ?? []) as unknown as Vinculo[];
+    return lista(data as unknown as Vinculo | Vinculo[] | null);
   }
 
   async getPerfisTelefones(
@@ -529,7 +530,7 @@ export class VanKidsService {
     }
 
     const map: Record<string, { nome: string; telefone: string | null }> = {};
-    for (const row of (data ?? []) as { id: string; nome: string; telefone?: string | null }[]) {
+    for (const row of lista(data as { id: string; nome: string; telefone?: string | null }[] | null)) {
       map[row.id] = { nome: row.nome, telefone: row.telefone ?? null };
     }
     return map;
@@ -545,7 +546,7 @@ export class VanKidsService {
       .eq('status', 'pendente');
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar solicitações pendentes.'));
-    return (data ?? []) as unknown as Vinculo[];
+    return lista(data as unknown as Vinculo | Vinculo[] | null);
   }
 
   async updateVinculoStatus(
@@ -588,7 +589,7 @@ export class VanKidsService {
       .order('nome', { ascending: true });
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar seus filhos.'));
-    return (data ?? []) as unknown as Crianca[];
+    return lista(data as unknown as Crianca | Crianca[] | null);
   }
 
   async createCrianca(payload: {
@@ -746,12 +747,12 @@ export class VanKidsService {
       throw new Error(formatRpcError(error, 'Não foi possível buscar rotas para esta escola.'));
     }
 
-    return ((data ?? []) as unknown as RotaBuscaResultado[]).map((item) => ({
+    return lista(data as unknown as RotaBuscaResultado | RotaBuscaResultado[] | null).map((item) => ({
       rota_id: item.rota_id,
       rota_nome: item.rota_nome,
       turno: item.turno,
       motorista_nome: item.motorista_nome,
-      escolas: Array.isArray(item.escolas) ? item.escolas : [],
+      escolas: lista(item.escolas),
     }));
   }
 
@@ -777,7 +778,7 @@ export class VanKidsService {
       .in('crianca_id', criancaIds);
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar vínculos dos filhos.'));
-    const vinculos = (data ?? []) as unknown as Vinculo[];
+    const vinculos = lista(data as unknown as Vinculo | Vinculo[] | null);
     return vinculos.map((v) =>
       v.rotas ? { ...v, rotas: this.normalizeRota(v.rotas) } : v
     );
@@ -792,7 +793,7 @@ export class VanKidsService {
       .eq('data', dataIso);
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar presenças.'));
-    return (data ?? []) as Presenca[];
+    return lista(data as Presenca | Presenca[] | null);
   }
 
   async getHistoricoPresencas(rotaId: string, dataIso?: string, criancaId?: string): Promise<Presenca[]> {
@@ -807,7 +808,7 @@ export class VanKidsService {
 
     const { data, error } = await query.limit(100);
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar histórico de presença.'));
-    return (data ?? []) as Presenca[];
+    return lista(data as Presenca | Presenca[] | null);
   }
 
   async getPresencasDoPaiHoje(criancaIds: string[], dataIso = getTodayIsoDate()): Promise<Presenca[]> {
@@ -820,7 +821,7 @@ export class VanKidsService {
       .eq('data', dataIso);
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar status de presença.'));
-    return (data ?? []) as Presenca[];
+    return lista(data as Presenca | Presenca[] | null);
   }
 
   async upsertPresenca(params: {
@@ -1080,7 +1081,7 @@ export class VanKidsService {
       }
       throw new Error(formatSupabaseError(error, 'Erro ao carregar avisos de hoje.'));
     }
-    return (data ?? []) as Aviso[];
+    return lista(data as Aviso | Aviso[] | null);
   }
 
   async criarAviso(payload: {
