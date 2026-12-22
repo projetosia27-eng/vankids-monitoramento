@@ -16,6 +16,7 @@ import {
 import { isPlatformBrowser } from '@angular/common';
 import { MatIconModule } from '@angular/material/icon';
 import { Parada, Posicao, Presenca, Rota, StatusPresenca, Vinculo } from '../../models/vankids.models';
+import { APP_VERSION } from '../../constants/vankids.constants';
 
 @Component({
   selector: 'app-driver-route-map',
@@ -145,7 +146,10 @@ import { Parada, Posicao, Presenca, Rota, StatusPresenca, Vinculo } from '../../
 
         @if (showDiagnostics()) {
           <div class="mt-2 p-3.5 rounded-2xl bg-slate-900 text-slate-100 font-mono text-[11px] space-y-2 shadow-inner leading-relaxed">
-            <div class="text-amber-400 font-bold border-b border-slate-800 pb-1">-- GPS --</div>
+            <div class="text-amber-400 font-bold border-b border-slate-800 pb-1 flex justify-between">
+              <span>-- GPS --</span>
+              <span>{{ APP_VERSION }}</span>
+            </div>
             <div><strong>Permissão:</strong> {{ permissionState() }}</div>
             <div><strong>Último Erro (Código):</strong> {{ lastErrorCode() ?? 'Nenhum' }}</div>
             <div><strong>Mensagem de Erro:</strong> {{ lastErrorMessage() ?? 'Nenhuma' }}</div>
@@ -204,6 +208,7 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
   private consecutiveTileErrors = 0;
   private usingCartoFallback = false;
 
+  public APP_VERSION = APP_VERSION;
   public showDiagnostics = signal<boolean>(false);
   public embeddedBrowserWarning = signal<boolean>(false);
   public permissionState = signal<string>('prompt');
@@ -239,9 +244,8 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
         this.syncLayers(rota, pos, vinculos, presencas);
         this.triggerInvalidateSize();
       } else if (!this.map && tabKey && isPlatformBrowser(this.platformId)) {
-        // If tab changed or became active and map wasn't initialized yet, try initializing
         requestAnimationFrame(() => {
-          this.initMap();
+          void this.initMap();
         });
       }
     });
@@ -250,13 +254,12 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
   ngAfterViewInit(): void {
     if (!isPlatformBrowser(this.platformId)) return;
 
-    // Detect embedded browsers
     const ua = navigator.userAgent || navigator.vendor || (window as unknown as { opera?: string }).opera || '';
     const isEmbedded = /FBAN|FBAV|Instagram|WhatsApp|Line|MicroMessenger|WebView|[^\s]+wv\b/i.test(ua);
     this.embeddedBrowserWarning.set(isEmbedded);
 
     requestAnimationFrame(() => {
-      this.initMap();
+      void this.initMap();
     });
   }
 
@@ -270,7 +273,13 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
       this.resizeObserver = null;
     }
     if (this.map) {
-      this.map.remove();
+      try {
+        this.map.stop();
+        this.map.off();
+        (this.map as unknown as { remove(): void }).remove();
+      } catch {
+        // ignore
+      }
       this.map = null;
     }
     this.currentTileLayer = null;
@@ -279,77 +288,85 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
     this.stopMarkers = [];
   }
 
-  private initMap(): void {
+  private async initMap(): Promise<void> {
     if (!isPlatformBrowser(this.platformId) || !this.mapContainer?.nativeElement) return;
-    // Safe guard against duplicate creation
     if (this.map) return;
 
     this.mapError.set(null);
 
     try {
+      const L = await import('leaflet');
+      this.leafletLib = L;
+      this.leafletVersion.set(L.version || '1.9.4');
+
       const el = this.mapContainer.nativeElement;
+      if (this.map) {
+        try {
+          (this.map as unknown as { remove(): void }).remove();
+        } catch {
+          // ignore
+        }
+        this.map = null;
+      }
+      const containerEl = el as unknown as { _leaflet_id?: unknown };
+      if (containerEl._leaflet_id) {
+        containerEl._leaflet_id = undefined;
+      }
+
       this.containerWidth.set(el.clientWidth || 320);
       this.containerHeight.set(el.clientHeight || 320);
 
-      // We'll dynamically import leaflet
-      void import('leaflet').then((LeafletMod) => {
-        this.leafletLib = LeafletMod;
-        const LLib = LeafletMod;
-        this.leafletVersion.set(LLib.version || '1.9.4');
+      const pos = this.vanPosition();
+      const centerLat = pos?.lat ?? -23.3647;
+      const centerLng = pos?.lng ?? -46.7405;
 
-        if (this.map) return; // double check
+      const mapInstance = L.map(el, {
+        zoomControl: true,
+        attributionControl: true,
+        zoomAnimation: false,
+        fadeAnimation: false,
+        markerZoomAnimation: false,
+      }).setView([centerLat, centerLng], 13);
 
-        const pos = this.vanPosition();
-        const centerLat = pos?.lat ?? -23.3647;
-        const centerLng = pos?.lng ?? -46.7405;
+      this.map = mapInstance;
+      this.currentZoom.set(mapInstance.getZoom());
 
-        const mapInstance = LLib.map(el, {
-          zoomControl: true,
-          attributionControl: true,
-        }).setView([centerLat, centerLng], 13);
-
-        this.map = mapInstance;
+      mapInstance.on('zoomend', () => {
         this.currentZoom.set(mapInstance.getZoom());
-
-        mapInstance.on('zoomend', () => {
-          this.currentZoom.set(mapInstance.getZoom());
-        });
-
-        this.setupTileLayer(LLib, mapInstance);
-
-        if (typeof ResizeObserver !== 'undefined') {
-          this.resizeObserver = new ResizeObserver((entries) => {
-            for (const entry of entries) {
-              const w = entry.contentRect.width;
-              const h = entry.contentRect.height;
-              this.containerWidth.set(Math.round(w));
-              this.containerHeight.set(Math.round(h));
-            }
-            this.triggerInvalidateSize();
-          });
-          this.resizeObserver.observe(el);
-        }
-
-        window.addEventListener('resize', this.resizeListener);
-        window.addEventListener('orientationchange', this.orientationListener);
-
-        this.syncLayers(this.rota(), this.vanPosition(), this.vinculos(), this.presencasHoje());
-
-        this.triggerInvalidateSize();
-        setTimeout(() => {
-          this.triggerInvalidateSize();
-        }, 300);
-      }).catch((err) => {
-        throw new Error('Falha ao carregar a biblioteca Leaflet: ' + ((err as Error)?.message || String(err)));
       });
+
+      this.setupTileLayer(L, mapInstance);
+
+      if (typeof ResizeObserver !== 'undefined') {
+        this.resizeObserver = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            const w = entry.contentRect.width;
+            const h = entry.contentRect.height;
+            this.containerWidth.set(Math.round(w));
+            this.containerHeight.set(Math.round(h));
+          }
+          this.triggerInvalidateSize();
+        });
+        this.resizeObserver.observe(el);
+      }
+
+      window.addEventListener('resize', this.resizeListener);
+      window.addEventListener('orientationchange', this.orientationListener);
+
+      this.syncLayers(this.rota(), this.vanPosition(), this.vinculos(), this.presencasHoje());
+
+      this.triggerInvalidateSize();
+      setTimeout(() => {
+        this.triggerInvalidateSize();
+      }, 300);
     } catch (e) {
       const msg = (e as Error)?.message || String(e);
-      console.error('Erro ao inicializar o mapa Leaflet:', msg, e);
+      console.error('Erro ao inicializar o mapa do motorista:', msg, e);
       this.mapError.set(msg);
     }
   }
 
-  private setupTileLayer(LLib: typeof import('leaflet'), mapInstance: import('leaflet').Map): void {
+  private setupTileLayer(L: typeof import('leaflet'), mapInstance: import('leaflet').Map): void {
     if (this.currentTileLayer) {
       this.currentTileLayer.remove();
       this.currentTileLayer = null;
@@ -360,12 +377,12 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
       : 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
 
     const attribution = this.usingCartoFallback
-      ? '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors &copy; <a href="https://carto.com/attributions">CARTO</a>'
-      : '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors';
+      ? '&copy; OpenStreetMap &copy; CARTO'
+      : '&copy; OpenStreetMap';
 
     const subdomains = this.usingCartoFallback ? 'abcd' : 'abc';
 
-    const tileLayer = LLib.tileLayer(tileUrl, {
+    const tileLayer = L.tileLayer(tileUrl, {
       maxZoom: 19,
       subdomains,
       attribution,
@@ -373,16 +390,15 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
 
     tileLayer.on('tileload', () => {
       this.loadedTilesCount.update((c) => c + 1);
-      this.consecutiveTileErrors = 0; // reset on successful tile load
+      this.consecutiveTileErrors = 0;
     });
 
     tileLayer.on('tileerror', () => {
       this.tileErrorCount.update((c) => c + 1);
       this.consecutiveTileErrors++;
       if (this.consecutiveTileErrors >= 5 && !this.usingCartoFallback) {
-        console.warn('Detectados 5 erros consecutivos de tiles OSM. Alternando para camada CartoDB.');
         this.usingCartoFallback = true;
-        this.setupTileLayer(LLib, mapInstance);
+        this.setupTileLayer(L, mapInstance);
       }
     });
 
@@ -401,7 +417,7 @@ export class DriverRouteMapComponent implements AfterViewInit, OnDestroy {
     this.schoolMarkers = [];
     this.stopMarkers = [];
     setTimeout(() => {
-      this.initMap();
+      void this.initMap();
     }, 100);
   }
 

@@ -34,7 +34,7 @@ import {
   getTodayDisplayDate,
   getTodayIsoDate,
 } from '../../utils/error-messages';
-import { MINUTOS_SEM_SINAL } from '../../constants/vankids.constants';
+import { MINUTOS_SEM_SINAL, APP_VERSION } from '../../constants/vankids.constants';
 import {
   playSoundAndVibrate,
   showBackgroundNotification,
@@ -528,84 +528,29 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                 </div>
               }
 
-              <!-- Full-height Map Container -->
-              <div class="relative">
-                @if (trackedVinculo()?.rotas?.ativa) {
-                  <app-map
-                    [fullScreen]="true"
-                    [vanPosition]="currentVanPos()"
-                    [childParada]="trackedVinculo()?.paradas ?? null"
-                    [school]="getPrimeiraEscolaDaRota(trackedVinculo()?.rotas)"
-                  />
-                } @else {
-                  <div class="h-[calc(100vh-14.5rem)] min-h-[380px] rounded-[24px] border border-amber-200/70 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col items-center justify-center p-8 text-center space-y-4">
-                    <app-van-mascot sizeClass="w-32 h-24 mx-auto" />
-                    <div class="space-y-1 max-w-sm">
-                      <h2 class="font-display text-xl font-extrabold text-[#1E293B] dark:text-slate-50">
-                        A van ainda não saiu
-                      </h2>
-                      <p class="text-sm text-slate-500 dark:text-slate-400">
-                        O trajeto no mapa começa assim que o motorista tocar em Iniciar rota.
-                      </p>
-                    </div>
-                  </div>
-                }
+              <!-- Full-height Map Container with absolute map and bottom sheet -->
+              <div class="relative h-[calc(100vh-12.5rem)] min-h-[480px] rounded-[24px] overflow-hidden shadow-sm">
+                <app-map
+                  [absoluteFill]="true"
+                  [vanPosition]="currentVanPos()"
+                  [childParada]="trackedVinculo()?.paradas ?? null"
+                  [school]="getPrimeiraEscolaDaRota(trackedVinculo()?.rotas)"
+                  [rotaId]="trackedVinculo()?.rota_id ?? null"
+                  [rota]="trackedVinculo()?.rotas ?? null"
+                />
 
-                <!-- Floating "Meu filho não vai hoje" button -->
-                @if (trackedVinculo(); as tv) {
-                  @let presencaTv = getPresenca(tv.crianca_id, tv.rota_id);
-                  @if (isChildAlreadyBoarded(presencaTv)) {
-                    <div class="absolute top-3 right-3 z-20 max-w-[260px] rounded-2xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200 dark:border-slate-700 p-2.5 shadow-lg space-y-1.5">
-                      <button
-                        type="button"
-                        disabled
-                        class="w-full min-h-[40px] px-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-bold text-xs flex items-center justify-center gap-1.5 cursor-not-allowed"
-                      >
-                        <mat-icon class="text-[17px]">lock</mat-icon>
-                        <span>{{ getLockedAbsenceLabel(presencaTv) }}</span>
-                      </button>
-                      <p class="text-[11px] font-semibold text-slate-600 dark:text-slate-300 leading-snug">
-                        Para qualquer imprevisto, ligue para o motorista
-                      </p>
-                      @if (getDriverPhone(tv.rotas?.motorista_id); as phone) {
-                        <a
-                          [href]="'tel:' + phone"
-                          class="btn-tactile w-full min-h-[36px] px-3 rounded-xl bg-[#1E293B] text-white font-bold text-xs flex items-center justify-center gap-1.5"
-                        >
-                          <mat-icon class="text-[15px]">call</mat-icon>
-                          <span>Ligar para o motorista</span>
-                        </a>
-                      }
-                    </div>
-                  } @else {
-                    <button
-                      type="button"
-                      (click)="presencaTv?.status === 'faltou' ? marcarFalta(tv.crianca_id, tv.rota_id, 'vai') : openAbsenceModal(tv)"
-                      [disabled]="togglingAbsenceId() === tv.crianca_id"
-                      class="btn-tactile absolute top-3 right-3 z-20 min-h-[48px] px-4 rounded-2xl shadow-lg font-bold text-xs sm:text-sm flex items-center gap-2"
-                      [class.bg-[#FF6B6B]]="presencaTv?.status !== 'faltou'"
-                      [class.text-white]="presencaTv?.status !== 'faltou'"
-                      [class.bg-white]="presencaTv?.status === 'faltou'"
-                      [class.text-[#1E293B]]="presencaTv?.status === 'faltou'"
-                    >
-                      <mat-icon class="text-[19px]">{{ presencaTv?.status === 'faltou' ? 'undo' : 'event_busy' }}</mat-icon>
-                      <span>{{ presencaTv?.status === 'faltou' ? 'Desfazer falta' : 'Meu filho não vai hoje' }}</span>
-                    </button>
-                  }
-                }
-
-                <!-- Draggable Bottom Sheet with Trail Timeline -->
+                <!-- Draggable / Collapsible Bottom Sheet with Trail Timeline ("Trilha de hoje") -->
                 @if (trackedVinculo(); as tv) {
                   @let presencaTv = getPresenca(tv.crianca_id, tv.rota_id);
                   @let stepIndex = getTimelineStepIndex(tv, presencaTv);
 
                   <div
-                    class="relative z-30 -mt-12 bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/80 dark:border-slate-800 shadow-xl transition-all duration-200"
+                    class="absolute bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-t-[28px] border-t border-amber-200/80 dark:border-slate-800 shadow-2xl transition-all duration-300"
                     (touchstart)="onSheetTouchStart($event)"
                     (touchmove)="onSheetTouchMove($event)"
                     (touchend)="onSheetTouchEnd()"
                   >
-                    <!-- Drag Handle -->
+                    <!-- Drag Handle & Collapse Toggle -->
                     <button
                       type="button"
                       (click)="toggleSheet()"
@@ -615,10 +560,10 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                       <span class="w-12 h-1.5 rounded-full bg-slate-300 dark:bg-slate-700"></span>
                     </button>
 
-                    <div class="px-5 pb-5 space-y-4">
+                    <div class="px-5 pb-5 space-y-3">
                       <div class="flex items-center justify-between gap-3">
                         <div class="min-w-0">
-                          <h3 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50 truncate">
+                          <h3 class="font-display text-base sm:text-lg font-extrabold text-[#1E293B] dark:text-slate-50 truncate">
                             {{ tv.criancas?.nome }} · Trilha de hoje
                           </h3>
                           <p class="text-xs text-slate-500 dark:text-slate-400 truncate">
@@ -627,87 +572,133 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                               <span> · {{ tv.criancas?.escolas?.nome || getPrimeiraEscolaDaRota(tv.rotas)?.nome }}</span>
                             }
                           </p>
-                          @if (tv.paradas?.nome) {
-                            <p class="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                              Parada: {{ tv.paradas?.nome }}
-                              @if (tv.paradas?.bairros?.nome) {
-                                <span> · Bairro {{ tv.paradas?.bairros?.nome }}</span>
-                              }
-                            </p>
-                          }
                         </div>
                         <button
                           type="button"
                           (click)="toggleSheet()"
-                          class="min-h-[48px] min-w-[48px] flex items-center justify-center rounded-2xl bg-amber-50 dark:bg-slate-800 text-[#1E293B] dark:text-slate-200"
+                          class="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-2xl bg-amber-50 dark:bg-slate-800 text-[#1E293B] dark:text-slate-200 shrink-0"
                         >
-                          <mat-icon>{{ sheetExpanded() ? 'expand_more' : 'expand_less' }}</mat-icon>
+                          <mat-icon class="text-[20px]">{{ sheetExpanded() ? 'expand_more' : 'expand_less' }}</mat-icon>
                         </button>
                       </div>
 
-                      @if (presencaTv?.status === 'faltou') {
-                        <div class="rounded-2xl bg-[#FF6B6B]/15 p-3.5 text-sm font-bold text-red-700 dark:text-red-300 flex items-center gap-2">
-                          <mat-icon class="text-[20px] text-[#FF6B6B]">event_busy</mat-icon>
-                          <span>Falta registrada para hoje.</span>
+                      <!-- Mini Progress Bar when collapsed -->
+                      @if (!sheetExpanded()) {
+                        <div class="space-y-1.5">
+                          <div class="flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300">
+                            <span>Progresso da viagem</span>
+                            <span>{{ stepIndex * 25 }}%</span>
+                          </div>
+                          <div class="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
+                            <div class="h-full bg-[#22C55E] transition-all duration-300" [style.width.%]="stepIndex * 25"></div>
+                          </div>
                         </div>
-                      } @else {
-                        <!-- Trail Timeline -->
-                        <div class="relative flex items-start justify-between gap-1 pt-2">
-                          <div class="absolute top-6 left-6 right-6 h-1 bg-slate-200 dark:bg-slate-800 rounded-full" aria-hidden="true"></div>
-                          <div
-                            class="absolute top-6 left-6 h-1 bg-[#22C55E] rounded-full transition-all duration-300"
-                            [style.width.%]="stepIndex * 22"
-                            aria-hidden="true"
-                          ></div>
+                      }
 
-                          @for (step of timelineSteps; track step.key; let idx = $index) {
-                            <div class="relative z-10 flex flex-col items-center text-center flex-1 gap-1.5">
-                              <div
-                                class="w-9 h-9 rounded-full flex items-center justify-center border-2 transition-colors"
-                                [class.bg-[#22C55E]]="stepIndex >= idx"
-                                [class.border-[#22C55E]]="stepIndex >= idx"
-                                [class.text-white]="stepIndex >= idx"
-                                [class.bg-white]="stepIndex < idx"
-                                [class.dark:bg-slate-900]="stepIndex < idx"
-                                [class.border-slate-200]="stepIndex < idx"
-                                [class.dark:border-slate-700]="stepIndex < idx"
-                                [class.text-slate-400]="stepIndex < idx"
-                              >
-                                <mat-icon class="text-[17px]">{{ step.icon }}</mat-icon>
+                      @if (sheetExpanded()) {
+                        @if (presencaTv?.status === 'faltou') {
+                          <div class="rounded-2xl bg-[#FF6B6B]/15 p-3 text-xs font-bold text-red-700 dark:text-red-300 flex items-center gap-2">
+                            <mat-icon class="text-[18px] text-[#FF6B6B]">event_busy</mat-icon>
+                            <span>Falta registrada para hoje.</span>
+                          </div>
+                        } @else {
+                          <!-- Trail Timeline Full -->
+                          <div class="relative flex items-start justify-between gap-1 pt-1">
+                            <div class="absolute top-5 left-6 right-6 h-1 bg-slate-200 dark:bg-slate-800 rounded-full" aria-hidden="true"></div>
+                            <div
+                              class="absolute top-5 left-6 h-1 bg-[#22C55E] rounded-full transition-all duration-300"
+                              [style.width.%]="stepIndex * 22"
+                              aria-hidden="true"
+                            ></div>
+
+                            @for (step of timelineSteps; track step.key; let idx = $index) {
+                              <div class="relative z-10 flex flex-col items-center text-center flex-1 gap-1">
+                                <div
+                                  class="w-8 h-8 rounded-full flex items-center justify-center border-2 transition-colors"
+                                  [class.bg-[#22C55E]]="stepIndex >= idx"
+                                  [class.border-[#22C55E]]="stepIndex >= idx"
+                                  [class.text-white]="stepIndex >= idx"
+                                  [class.bg-white]="stepIndex < idx"
+                                  [class.dark:bg-slate-900]="stepIndex < idx"
+                                  [class.border-slate-200]="stepIndex < idx"
+                                  [class.dark:border-slate-700]="stepIndex < idx"
+                                  [class.text-slate-400]="stepIndex < idx"
+                                >
+                                  <mat-icon class="text-[15px]">{{ step.icon }}</mat-icon>
+                                </div>
+                                <span
+                                  class="text-[10px] font-bold leading-tight"
+                                  [class.text-[#1E293B]]="stepIndex >= idx"
+                                  [class.dark:text-slate-100]="stepIndex >= idx"
+                                  [class.text-slate-400]="stepIndex < idx"
+                                >
+                                  {{ step.label }}
+                                </span>
                               </div>
-                              <span
-                                class="text-[11px] font-bold leading-tight"
-                                [class.text-[#1E293B]]="stepIndex >= idx"
-                                [class.dark:text-slate-100]="stepIndex >= idx"
-                                [class.text-slate-400]="stepIndex < idx"
-                              >
-                                {{ step.label }}
-                              </span>
-                            </div>
-                          }
-                        </div>
+                            }
+                          </div>
 
-                        @if (sheetExpanded()) {
-                          <div class="pt-3 border-t border-slate-100 dark:border-slate-800 grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                            <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-3">
+                          <div class="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-2 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                            <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-2.5">
                               <div class="text-slate-400">Embarque</div>
                               <div class="font-bold mt-0.5">
                                 {{ presencaTv?.embarcou_em ? formatTime(presencaTv?.embarcou_em) : 'Aguardando' }}
                               </div>
                             </div>
-                            <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-3">
-                              <div class="text-slate-400">Chegada na escola</div>
+                            <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-2.5">
+                              <div class="text-slate-400">Escola</div>
                               <div class="font-bold mt-0.5">
                                 {{ presencaTv?.chegou_escola_em ? formatTime(presencaTv?.chegou_escola_em) : 'Aguardando' }}
                               </div>
                             </div>
-                            <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-3">
+                            <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-2.5">
                               <div class="text-slate-400">Desembarque</div>
                               <div class="font-bold mt-0.5">
                                 {{ presencaTv?.desembarcou_em ? formatTime(presencaTv?.desembarcou_em) : 'Aguardando' }}
                               </div>
                             </div>
                           </div>
+                        }
+
+                        <!-- Absence Button / Locked State inside sheet -->
+                        @let lockedAfterBoarding = isChildAlreadyBoarded(presencaTv);
+                        @if (lockedAfterBoarding) {
+                          <div class="pt-2 space-y-2">
+                            <button
+                              type="button"
+                              disabled
+                              class="w-full min-h-[44px] px-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-bold text-xs flex items-center justify-center gap-1.5 cursor-not-allowed"
+                            >
+                              <mat-icon class="text-[17px]">lock</mat-icon>
+                              <span>{{ getLockedAbsenceLabel(presencaTv) }}</span>
+                            </button>
+                            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                              <span>Para qualquer imprevisto, ligue para o motorista</span>
+                              @if (getDriverPhone(tv.rotas?.motorista_id); as phone) {
+                                <a
+                                  [href]="'tel:' + phone"
+                                  class="btn-tactile inline-flex min-h-[36px] px-3 rounded-xl bg-[#1E293B] text-white font-bold text-xs items-center gap-1.5 shrink-0"
+                                >
+                                  <mat-icon class="text-[15px]">call</mat-icon>
+                                  <span>Ligar</span>
+                                </a>
+                              }
+                            </div>
+                          </div>
+                        } @else {
+                          <button
+                            type="button"
+                            (click)="presencaTv?.status === 'faltou' ? marcarFalta(tv.crianca_id, tv.rota_id, 'vai') : openAbsenceModal(tv)"
+                            [disabled]="togglingAbsenceId() === tv.crianca_id"
+                            class="btn-tactile w-full min-h-[44px] rounded-xl font-bold text-xs flex items-center justify-center gap-2"
+                            [class.bg-[#FF6B6B]]="presencaTv?.status !== 'faltou'"
+                            [class.text-white]="presencaTv?.status !== 'faltou'"
+                            [class.bg-slate-100]="presencaTv?.status === 'faltou'"
+                            [class.text-[#1E293B]]="presencaTv?.status === 'faltou'"
+                          >
+                            <mat-icon class="text-[18px]">{{ presencaTv?.status === 'faltou' ? 'undo' : 'event_busy' }}</mat-icon>
+                            <span>{{ presencaTv?.status === 'faltou' ? 'Desfazer falta' : 'Meu filho não vai hoje' }}</span>
+                          </button>
                         }
                       }
                     </div>
@@ -1140,6 +1131,8 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                 </div>
               </div>
 
+              <div class="text-[11px] text-slate-400 dark:text-slate-500 text-center pt-1 font-mono">Versão do App: {{ APP_VERSION }}</div>
+
               <button
                 type="button"
                 (click)="auth.signOut()"
@@ -1319,6 +1312,7 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     className: string;
   } | null>(null);
   public alertsSoundEnabled = signal<boolean>(false);
+  public APP_VERSION = APP_VERSION;
   public noSignalAlert = signal<{ sinceTime: string; driverPhone: string | null } | null>(null);
   public absenceModalVinculo = signal<Vinculo | null>(null);
   public absenceObsControl = new FormControl('', { nonNullable: true });

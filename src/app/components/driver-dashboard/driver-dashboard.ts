@@ -37,6 +37,7 @@ import {
   BATERIA_BAIXA,
   RAIO_AVISO_METROS,
   RAIO_CONFIRMAR_ESCOLA_METROS,
+  APP_VERSION,
 } from '../../constants/vankids.constants';
 import { playSoundAndVibrate } from '../../utils/sound';
 import { DriverRouteMapComponent } from '../driver-route-map/driver-route-map';
@@ -1133,6 +1134,8 @@ type DriverTab = 'inicio' | 'rota' | 'criancas' | 'perfil';
                 </div>
               </div>
 
+              <div class="text-[11px] text-slate-400 dark:text-slate-500 text-center pt-1 font-mono">Versão do App: {{ APP_VERSION }}</div>
+
               <button
                 type="button"
                 (click)="auth.signOut()"
@@ -1358,6 +1361,7 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
 
   public activeTab = signal<DriverTab>('inicio');
   public loadingData = signal<boolean>(true);
+  public APP_VERSION = APP_VERSION;
   public errorMsg = signal<string | null>(null);
   public toastMsg = signal<string | null>(null);
   public showConfetti = signal<boolean>(false);
