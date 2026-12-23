@@ -2,6 +2,10 @@ export type PapelUsuario = 'motorista' | 'pai';
 
 export type TipoEscola = 'municipal' | 'estadual' | 'particular' | 'federal';
 
+export type SentidoViagem = 'ida' | 'volta';
+
+export type TipoServico = 'ida_e_volta' | 'so_ida' | 'so_volta';
+
 export interface Bairro {
   id: string;
   nome: string;
@@ -66,6 +70,7 @@ export interface Rota {
   turno: 'manha' | 'tarde' | 'noite' | string;
   codigo_convite: string;
   ativa: boolean;
+  sentido_ativo?: SentidoViagem | null;
   visivel_na_busca?: boolean;
   rota_escolas?: RotaEscola[];
   paradas?: Parada[];
@@ -102,6 +107,7 @@ export interface Vinculo {
   crianca_id: string;
   parada_id?: string | null;
   status: StatusVinculo;
+  servico?: TipoServico | null;
   origem?: OrigemVinculo | string | null;
   criancas?: Crianca | null;
   rotas?: Rota | null;
@@ -120,6 +126,7 @@ export interface Presenca {
   crianca_id: string;
   rota_id: string;
   data: string;
+  sentido: SentidoViagem;
   status: StatusPresenca;
   observacao?: string | null;
   embarcou_em?: string | null;
@@ -146,6 +153,7 @@ export interface Aviso {
   id?: string;
   rota_id: string;
   crianca_id?: string | null;
+  sentido?: SentidoViagem | null;
   tipo: TipoAviso | string;
   mensagem: string;
   criado_em?: string;

@@ -12,10 +12,12 @@ import {
   Rota,
   RotaBuscaResultado,
   RotaEscola,
+  SentidoViagem,
   StatusPresenca,
   StatusVinculo,
   TipoAviso,
   TipoEscola,
+  TipoServico,
   Vinculo,
 } from './models/vankids.models';
 import { formatRpcError, formatSupabaseError, getTodayIsoDate } from './utils/error-messages';
@@ -279,8 +281,9 @@ export class VanKidsService {
         turno: payload.turno,
         codigo_convite,
         ativa: false,
+        sentido_ativo: null,
       })
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa, visivel_na_busca')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca')
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao criar rota.'));
@@ -324,7 +327,7 @@ export class VanKidsService {
       })
       .eq('id', id)
       .eq('motorista_id', motoristaId)
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa, visivel_na_busca')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca')
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar rota.'));
@@ -372,13 +375,18 @@ export class VanKidsService {
     });
   }
 
-  async setRotaAtiva(id: string, motoristaId: string, ativa: boolean): Promise<Rota> {
+  async setRotaAtiva(
+    id: string,
+    motoristaId: string,
+    ativa: boolean,
+    sentidoAtivo: SentidoViagem | null = ativa ? 'ida' : null
+  ): Promise<Rota> {
     const { data, error } = await supabase
       .from('rotas')
-      .update({ ativa })
+      .update({ ativa, sentido_ativo: ativa ? sentidoAtivo : null })
       .eq('id', id)
       .eq('motorista_id', motoristaId)
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa, visivel_na_busca')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca')
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar status da rota.'));
@@ -391,7 +399,7 @@ export class VanKidsService {
       .update({ visivel_na_busca: visivel })
       .eq('id', id)
       .eq('motorista_id', motoristaId)
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa, visivel_na_busca')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca')
       .single();
 
     if (error) {
@@ -570,6 +578,29 @@ export class VanKidsService {
     return data as Vinculo;
   }
 
+  async updateVinculoServico(vinculoId: string, servico: TipoServico): Promise<Vinculo> {
+    const { data, error } = await supabase
+      .from('vinculos')
+      .update({ servico })
+      .eq('id', vinculoId)
+      .select()
+      .single();
+
+    if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar tipo de serviço.'));
+    return data as Vinculo;
+  }
+
+  async definirServico(vinculoId: string, servico: TipoServico): Promise<void> {
+    const { error } = await supabase.rpc('definir_servico', {
+      p_vinculo: vinculoId,
+      p_servico: servico,
+    });
+
+    if (error) {
+      throw new Error(formatRpcError(error, 'Erro ao definir o tipo de serviço.'));
+    }
+  }
+
   async cancelarPedidoVinculo(vinculoId: string): Promise<void> {
     const { error } = await supabase
       .from('vinculos')
@@ -726,8 +757,8 @@ export class VanKidsService {
     codigo: string;
     criancaId: string;
     paradaId: string | null;
-  }): Promise<void> {
-    const { error } = await supabase.rpc('entrar_por_convite', {
+  }): Promise<string | null> {
+    const { data, error } = await supabase.rpc('entrar_por_convite', {
       p_codigo: params.codigo.trim().toUpperCase(),
       p_crianca_id: params.criancaId,
       p_parada_id: params.paradaId,
@@ -736,6 +767,11 @@ export class VanKidsService {
     if (error) {
       throw new Error(formatRpcError(error, 'Código de convite inválido.'));
     }
+    if (typeof data === 'string') return data;
+    if (data && typeof data === 'object' && 'id' in data && typeof (data as { id?: unknown }).id === 'string') {
+      return (data as { id: string }).id;
+    }
+    return null;
   }
 
   async buscarRotasPorEscola(escolaId: string): Promise<RotaBuscaResultado[]> {
@@ -756,8 +792,8 @@ export class VanKidsService {
     }));
   }
 
-  async solicitarVaga(rotaId: string, criancaId: string): Promise<void> {
-    const { error } = await supabase.rpc('solicitar_vaga', {
+  async solicitarVaga(rotaId: string, criancaId: string): Promise<string | null> {
+    const { data, error } = await supabase.rpc('solicitar_vaga', {
       p_rota: rotaId,
       p_crianca_id: criancaId,
     });
@@ -765,6 +801,11 @@ export class VanKidsService {
     if (error) {
       throw new Error(formatRpcError(error, 'Não foi possível solicitar vaga nesta rota.'));
     }
+    if (typeof data === 'string') return data;
+    if (data && typeof data === 'object' && 'id' in data && typeof (data as { id?: unknown }).id === 'string') {
+      return (data as { id: string }).id;
+    }
+    return null;
   }
 
   async getVinculosDoPai(criancaIds: string[]): Promise<Vinculo[]> {
@@ -773,7 +814,7 @@ export class VanKidsService {
     const { data, error } = await supabase
       .from('vinculos')
       .select(
-        '*, criancas(id, pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)), rotas(id, motorista_id, nome, turno, codigo_convite, ativa, rota_escolas(ordem, escola_id, lat, lng, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)))'
+        '*, criancas(id, pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)), rotas(id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, rota_escolas(ordem, escola_id, lat, lng, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)))'
       )
       .in('crianca_id', criancaIds);
 
@@ -785,13 +826,22 @@ export class VanKidsService {
   }
 
   // ---------------- PRESENÇAS & HISTÓRICO ----------------
-  async getPresencasRotaPorData(rotaId: string, dataIso = getTodayIsoDate()): Promise<Presenca[]> {
-    const { data, error } = await supabase
+  async getPresencasRotaPorData(
+    rotaId: string,
+    dataIso = getTodayIsoDate(),
+    sentido?: SentidoViagem
+  ): Promise<Presenca[]> {
+    let query = supabase
       .from('presencas')
       .select('*, criancas(nome, foto_url)')
       .eq('rota_id', rotaId)
       .eq('data', dataIso);
 
+    if (sentido) {
+      query = query.eq('sentido', sentido);
+    }
+
+    const { data, error } = await query;
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar presenças.'));
     return lista(data as Presenca | Presenca[] | null);
   }
@@ -811,15 +861,24 @@ export class VanKidsService {
     return lista(data as Presenca | Presenca[] | null);
   }
 
-  async getPresencasDoPaiHoje(criancaIds: string[], dataIso = getTodayIsoDate()): Promise<Presenca[]> {
+  async getPresencasDoPaiHoje(
+    criancaIds: string[],
+    dataIso = getTodayIsoDate(),
+    sentido?: SentidoViagem
+  ): Promise<Presenca[]> {
     if (criancaIds.length === 0) return [];
 
-    const { data, error } = await supabase
+    let query = supabase
       .from('presencas')
       .select('*')
       .in('crianca_id', criancaIds)
       .eq('data', dataIso);
 
+    if (sentido) {
+      query = query.eq('sentido', sentido);
+    }
+
+    const { data, error } = await query;
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar status de presença.'));
     return lista(data as Presenca | Presenca[] | null);
   }
@@ -827,17 +886,20 @@ export class VanKidsService {
   async upsertPresenca(params: {
     crianca_id: string;
     rota_id: string;
+    sentido: SentidoViagem;
     status: StatusPresenca;
     observacao?: string | null;
     data?: string;
   }): Promise<Presenca> {
     const dataIso = params.data ?? getTodayIsoDate();
     const nowIso = new Date().toISOString();
+    const conflictKey = 'crianca_id,rota_id,data,sentido';
 
     const basePayload: Record<string, unknown> = {
       crianca_id: params.crianca_id,
       rota_id: params.rota_id,
       data: dataIso,
+      sentido: params.sentido,
       status: params.status,
     };
     if (params.observacao !== undefined) {
@@ -855,7 +917,7 @@ export class VanKidsService {
 
     let res = await supabase
       .from('presencas')
-      .upsert(withSpecificTimestamp, { onConflict: 'crianca_id,rota_id,data' })
+      .upsert(withSpecificTimestamp, { onConflict: conflictKey })
       .select()
       .single();
 
@@ -863,14 +925,14 @@ export class VanKidsService {
       // Fallback if specific timestamp column doesn't exist
       res = await supabase
         .from('presencas')
-        .upsert({ ...basePayload, atualizado_em: nowIso }, { onConflict: 'crianca_id,rota_id,data' })
+        .upsert({ ...basePayload, atualizado_em: nowIso }, { onConflict: conflictKey })
         .select()
         .single();
 
       if (res.error && res.error.code === 'PGRST204') {
         res = await supabase
           .from('presencas')
-          .upsert(basePayload, { onConflict: 'crianca_id,rota_id,data' })
+          .upsert(basePayload, { onConflict: conflictKey })
           .select()
           .single();
       }
@@ -886,13 +948,18 @@ export class VanKidsService {
     return res.data as Presenca;
   }
 
-  async registrarChegadaNaEscola(rotaId: string, criancaIds: string[]): Promise<void> {
+  async registrarChegadaNaEscola(
+    rotaId: string,
+    criancaIds: string[],
+    sentido: SentidoViagem = 'ida'
+  ): Promise<void> {
     if (criancaIds.length === 0) return;
     await Promise.all(
       criancaIds.map((criancaId) =>
         this.upsertPresenca({
           crianca_id: criancaId,
           rota_id: rotaId,
+          sentido,
           status: 'chegou_escola',
         })
       )
@@ -1067,7 +1134,7 @@ export class VanKidsService {
 
     const { data, error } = await supabase
       .from('avisos')
-      .select('id, rota_id, crianca_id, tipo, mensagem, criado_em')
+      .select('id, rota_id, crianca_id, sentido, tipo, mensagem, criado_em')
       .in('rota_id', unique)
       .gte('criado_em', startOfToday)
       .order('criado_em', { ascending: true });
@@ -1087,18 +1154,24 @@ export class VanKidsService {
   async criarAviso(payload: {
     rota_id: string;
     crianca_id?: string | null;
+    sentido?: SentidoViagem | null;
     tipo: Exclude<TipoAviso, 'embarcou' | 'desembarcou' | 'chegou_escola'>;
     mensagem: string;
   }): Promise<Aviso | null> {
+    const insertData: Record<string, unknown> = {
+      rota_id: payload.rota_id,
+      crianca_id: payload.crianca_id ?? null,
+      tipo: payload.tipo,
+      mensagem: payload.mensagem.trim().slice(0, 240),
+    };
+    if (payload.sentido) {
+      insertData['sentido'] = payload.sentido;
+    }
+
     const { data, error } = await supabase
       .from('avisos')
-      .insert({
-        rota_id: payload.rota_id,
-        crianca_id: payload.crianca_id ?? null,
-        tipo: payload.tipo,
-        mensagem: payload.mensagem.trim().slice(0, 240),
-      })
-      .select('id, rota_id, crianca_id, tipo, mensagem, criado_em')
+      .insert(insertData)
+      .select('id, rota_id, crianca_id, sentido, tipo, mensagem, criado_em')
       .single();
 
     if (error) {

@@ -23,7 +23,9 @@ import {
   Presenca,
   Rota,
   RotaBuscaResultado,
+  SentidoViagem,
   StatusPresenca,
+  TipoServico,
   Vinculo,
 } from '../../models/vankids.models';
 import {
@@ -322,8 +324,13 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
               <!-- Large Child Cards -->
               <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
                 @for (v of vinculos(); track v.id) {
-                  @let presenca = getPresenca(v.crianca_id, v.rota_id);
-                  @let badge = getStatusBadge(v, presenca);
+                  @let activeSentidoCard = getEffectiveSentidoForCard(v);
+                  @let presencaCard = getPresenca(v.crianca_id, v.rota_id, activeSentidoCard);
+                  @let badge = getStatusBadge(v, presencaCard, activeSentidoCard);
+                  @let usesIda = usaSentido(v.servico, 'ida');
+                  @let usesVolta = usaSentido(v.servico, 'volta');
+                  @let presencaIda = getPresenca(v.crianca_id, v.rota_id, 'ida');
+                  @let presencaVolta = getPresenca(v.crianca_id, v.rota_id, 'volta');
 
                   <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-6 space-y-5 shadow-sm">
                     <div class="flex items-center gap-4">
@@ -341,9 +348,14 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                       }
 
                       <div class="min-w-0 flex-1 space-y-1">
-                        <h3 class="font-display text-xl font-extrabold text-[#1E293B] dark:text-slate-50 truncate">
-                          {{ v.criancas?.nome || 'Filho' }}
-                        </h3>
+                        <div class="flex flex-wrap items-center gap-2">
+                          <h3 class="font-display text-xl font-extrabold text-[#1E293B] dark:text-slate-50 truncate">
+                            {{ v.criancas?.nome || 'Filho' }}
+                          </h3>
+                          <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 shrink-0">
+                            {{ formatServicoLabel(v.servico) }}
+                          </span>
+                        </div>
                         <p class="text-xs text-slate-500 dark:text-slate-400 truncate">
                           {{ v.rotas?.nome || 'Rota' }}
                           @if (v.paradas?.nome) {
@@ -387,6 +399,13 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                       }
                     </div>
 
+                    @if (v.status === 'aprovado' && v.rotas?.ativa && v.rotas?.sentido_ativo && !usaSentido(v.servico, v.rotas?.sentido_ativo!)) {
+                      <div class="rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-2">
+                        <mat-icon class="text-[17px] shrink-0 text-slate-500">info</mat-icon>
+                        <span>A van está na viagem de {{ v.rotas?.sentido_ativo }}, que seu filho não usa hoje.</span>
+                      </div>
+                    }
+
                     @if (hasSchoolMismatch(v)) {
                       <div class="rounded-2xl bg-[#FFC83D]/20 border border-[#FFC83D]/50 px-3.5 py-2.5 text-xs font-semibold text-[#1E293B] dark:text-amber-200 flex items-start gap-2">
                         <mat-icon class="text-[17px] shrink-0 text-amber-600 dark:text-[#FFC83D]">warning_amber</mat-icon>
@@ -395,63 +414,172 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                     }
 
                     @if (v.status === 'aprovado') {
-                      @let lockedAfterBoarding = isChildAlreadyBoarded(presenca);
-                      <div class="grid grid-cols-2 gap-3">
-                        <button
-                          type="button"
-                          (click)="openChildOnMap(v.id)"
-                          class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#3B82F6] hover:bg-blue-600 text-white font-bold text-sm flex items-center justify-center gap-2"
-                        >
-                          <mat-icon class="text-[19px]">map</mat-icon>
-                          <span>Ver no mapa</span>
-                        </button>
-
-                        @if (lockedAfterBoarding) {
+                      <!-- Seletor rápido de tipo de serviço -->
+                      <div class="space-y-1.5">
+                        <div class="text-[11px] font-bold text-slate-500 dark:text-slate-400">Seu filho usa a van:</div>
+                        <div class="grid grid-cols-3 gap-1.5">
                           <button
                             type="button"
-                            disabled
-                            class="min-h-[48px] px-4 rounded-2xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-bold text-sm flex items-center justify-center gap-1.5 cursor-not-allowed"
+                            [disabled]="savingServicoId() === v.id"
+                            (click)="salvarServico(v.id, 'ida_e_volta')"
+                            class="min-h-[38px] px-2 rounded-xl text-[11px] font-extrabold border transition-colors"
+                            [class.bg-[#FFC83D]]="(v.servico || 'ida_e_volta') === 'ida_e_volta'"
+                            [class.border-[#FFC83D]]="(v.servico || 'ida_e_volta') === 'ida_e_volta'"
+                            [class.text-[#1E293B]]="(v.servico || 'ida_e_volta') === 'ida_e_volta'"
+                            [class.bg-slate-50]="(v.servico || 'ida_e_volta') !== 'ida_e_volta'"
+                            [class.dark:bg-slate-800]="(v.servico || 'ida_e_volta') !== 'ida_e_volta'"
+                            [class.border-slate-200]="(v.servico || 'ida_e_volta') !== 'ida_e_volta'"
+                            [class.dark:border-slate-700]="(v.servico || 'ida_e_volta') !== 'ida_e_volta'"
+                            [class.text-slate-600]="(v.servico || 'ida_e_volta') !== 'ida_e_volta'"
+                            [class.dark:text-slate-300]="(v.servico || 'ida_e_volta') !== 'ida_e_volta'"
                           >
-                            <mat-icon class="text-[18px]">lock</mat-icon>
-                            <span>{{ getLockedAbsenceLabel(presenca) }}</span>
+                            Ida e volta
                           </button>
-                        } @else if (presenca?.status === 'faltou') {
                           <button
                             type="button"
-                            (click)="marcarFalta(v.crianca_id, v.rota_id, 'vai')"
-                            [disabled]="togglingAbsenceId() === v.crianca_id"
-                            class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-100 font-bold text-sm flex items-center justify-center gap-1.5"
+                            [disabled]="savingServicoId() === v.id"
+                            (click)="salvarServico(v.id, 'so_ida')"
+                            class="min-h-[38px] px-2 rounded-xl text-[11px] font-extrabold border transition-colors"
+                            [class.bg-[#FFC83D]]="v.servico === 'so_ida'"
+                            [class.border-[#FFC83D]]="v.servico === 'so_ida'"
+                            [class.text-[#1E293B]]="v.servico === 'so_ida'"
+                            [class.bg-slate-50]="v.servico !== 'so_ida'"
+                            [class.dark:bg-slate-800]="v.servico !== 'so_ida'"
+                            [class.border-slate-200]="v.servico !== 'so_ida'"
+                            [class.dark:border-slate-700]="v.servico !== 'so_ida'"
+                            [class.text-slate-600]="v.servico !== 'so_ida'"
+                            [class.dark:text-slate-300]="v.servico !== 'so_ida'"
                           >
-                            <mat-icon class="text-[18px]">undo</mat-icon>
-                            <span>Desfazer falta</span>
+                            Só ida
                           </button>
-                        } @else {
                           <button
                             type="button"
-                            (click)="openAbsenceModal(v)"
-                            [disabled]="togglingAbsenceId() === v.crianca_id"
-                            class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#FF6B6B]/15 hover:bg-[#FF6B6B]/25 text-red-700 dark:text-red-300 font-bold text-sm flex items-center justify-center gap-1.5"
+                            [disabled]="savingServicoId() === v.id"
+                            (click)="salvarServico(v.id, 'so_volta')"
+                            class="min-h-[38px] px-2 rounded-xl text-[11px] font-extrabold border transition-colors"
+                            [class.bg-[#FFC83D]]="v.servico === 'so_volta'"
+                            [class.border-[#FFC83D]]="v.servico === 'so_volta'"
+                            [class.text-[#1E293B]]="v.servico === 'so_volta'"
+                            [class.bg-slate-50]="v.servico !== 'so_volta'"
+                            [class.dark:bg-slate-800]="v.servico !== 'so_volta'"
+                            [class.border-slate-200]="v.servico !== 'so_volta'"
+                            [class.dark:border-slate-700]="v.servico !== 'so_volta'"
+                            [class.text-slate-600]="v.servico !== 'so_volta'"
+                            [class.dark:text-slate-300]="v.servico !== 'so_volta'"
                           >
-                            <mat-icon class="text-[18px]">event_busy</mat-icon>
-                            <span>Meu filho não vai hoje</span>
+                            Só volta
                           </button>
-                        }
+                        </div>
                       </div>
 
-                      @if (lockedAfterBoarding) {
-                        <div class="rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
-                          <span class="font-semibold">Para qualquer imprevisto, ligue para o motorista</span>
-                          @if (getDriverPhone(v.rotas?.motorista_id); as phone) {
-                            <a
-                              [href]="'tel:' + phone"
-                              class="btn-tactile inline-flex min-h-[36px] px-3 rounded-xl bg-[#1E293B] text-white font-bold text-xs items-center gap-1.5 shrink-0"
-                            >
-                              <mat-icon class="text-[15px]">call</mat-icon>
-                              <span>Ligar para o motorista</span>
-                            </a>
+                      <button
+                        type="button"
+                        (click)="openChildOnMap(v.id)"
+                        class="btn-tactile w-full min-h-[48px] px-4 rounded-2xl bg-[#3B82F6] hover:bg-blue-600 text-white font-bold text-sm flex items-center justify-center gap-2"
+                      >
+                        <mat-icon class="text-[19px]">map</mat-icon>
+                        <span>Ver no mapa</span>
+                      </button>
+
+                      <!-- Botões de Falta por sentido -->
+                      <div class="space-y-2">
+                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                          @if (usesIda) {
+                            @let idaLocked = isChildAlreadyBoarded(presencaIda);
+                            @if (idaLocked) {
+                              <button
+                                type="button"
+                                disabled
+                                class="min-h-[44px] px-3 rounded-2xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-bold text-xs flex items-center justify-center gap-1.5 cursor-not-allowed"
+                              >
+                                <mat-icon class="text-[16px]">lock</mat-icon>
+                                <span>{{ getLockedAbsenceLabel(presencaIda, 'ida') }}</span>
+                              </button>
+                            } @else if (presencaIda?.status === 'faltou') {
+                              <button
+                                type="button"
+                                (click)="marcarFalta(v.crianca_id, v.rota_id, 'ida', 'vai')"
+                                [disabled]="togglingAbsenceId() === v.crianca_id + ':ida'"
+                                class="btn-tactile min-h-[44px] px-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-100 font-bold text-xs flex items-center justify-center gap-1.5"
+                              >
+                                <mat-icon class="text-[16px]">undo</mat-icon>
+                                <span>Desfazer falta (ida)</span>
+                              </button>
+                            } @else {
+                              <button
+                                type="button"
+                                (click)="openAbsenceModal(v, 'ida')"
+                                [disabled]="togglingAbsenceId() === v.crianca_id + ':ida'"
+                                class="btn-tactile min-h-[44px] px-3 rounded-2xl bg-[#FF6B6B]/15 hover:bg-[#FF6B6B]/25 text-red-700 dark:text-red-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                              >
+                                <mat-icon class="text-[16px]">event_busy</mat-icon>
+                                <span>Não vai na ida</span>
+                              </button>
+                            }
+                          }
+
+                          @if (usesVolta) {
+                            @let voltaLocked = isChildAlreadyBoarded(presencaVolta);
+                            @if (voltaLocked) {
+                              <button
+                                type="button"
+                                disabled
+                                class="min-h-[44px] px-3 rounded-2xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-bold text-xs flex items-center justify-center gap-1.5 cursor-not-allowed"
+                              >
+                                <mat-icon class="text-[16px]">lock</mat-icon>
+                                <span>{{ getLockedAbsenceLabel(presencaVolta, 'volta') }}</span>
+                              </button>
+                            } @else if (presencaVolta?.status === 'faltou') {
+                              <button
+                                type="button"
+                                (click)="marcarFalta(v.crianca_id, v.rota_id, 'volta', 'vai')"
+                                [disabled]="togglingAbsenceId() === v.crianca_id + ':volta'"
+                                class="btn-tactile min-h-[44px] px-3 rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-100 font-bold text-xs flex items-center justify-center gap-1.5"
+                              >
+                                <mat-icon class="text-[16px]">undo</mat-icon>
+                                <span>Desfazer falta (volta)</span>
+                              </button>
+                            } @else {
+                              <button
+                                type="button"
+                                (click)="openAbsenceModal(v, 'volta')"
+                                [disabled]="togglingAbsenceId() === v.crianca_id + ':volta'"
+                                class="btn-tactile min-h-[44px] px-3 rounded-2xl bg-[#FF6B6B]/15 hover:bg-[#FF6B6B]/25 text-red-700 dark:text-red-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                              >
+                                <mat-icon class="text-[16px]">event_busy</mat-icon>
+                                <span>Não vai na volta</span>
+                              </button>
+                            }
                           }
                         </div>
-                      }
+
+                        @if (usesIda && usesVolta && !isChildAlreadyBoarded(presencaIda) && !isChildAlreadyBoarded(presencaVolta) && (presencaIda?.status !== 'faltou' || presencaVolta?.status !== 'faltou')) {
+                          <button
+                            type="button"
+                            (click)="openAbsenceModal(v, 'ambos')"
+                            [disabled]="togglingAbsenceId() !== null"
+                            class="btn-tactile w-full min-h-[42px] px-3 rounded-2xl bg-[#FF6B6B]/10 hover:bg-[#FF6B6B]/20 text-red-700 dark:text-red-300 font-bold text-xs flex items-center justify-center gap-1.5"
+                          >
+                            <mat-icon class="text-[16px]">event_busy</mat-icon>
+                            <span>Não vai hoje (ida e volta)</span>
+                          </button>
+                        }
+
+                        @if (isChildAlreadyBoarded(presencaCard)) {
+                          <div class="rounded-2xl bg-slate-100 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+                            <span class="font-semibold">Para qualquer imprevisto, ligue para o motorista</span>
+                            @if (getDriverPhone(v.rotas?.motorista_id); as phone) {
+                              <a
+                                [href]="'tel:' + phone"
+                                class="btn-tactile inline-flex min-h-[36px] px-3 rounded-xl bg-[#1E293B] text-white font-bold text-xs items-center gap-1.5 shrink-0"
+                              >
+                                <mat-icon class="text-[15px]">call</mat-icon>
+                                <span>Ligar para o motorista</span>
+                              </a>
+                            }
+                          </div>
+                        }
+                      </div>
 
                       <!-- Child Today Timeline (Avisos) -->
                       @let timelineAvisos = getAvisosDoFilho(v);
@@ -533,7 +661,9 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
               <div class="relative h-[calc(100vh-12.5rem)] min-h-[480px] rounded-[24px] overflow-hidden shadow-sm">
                 <app-map
                   [absoluteFill]="true"
-                  [vanPosition]="currentVanPos()"
+                  [vanPosition]="isVanVisibleForChild() ? currentVanPos() : null"
+                  [hideVan]="!isVanVisibleForChild()"
+                  [blockedMessage]="vanOtherSentidoMessage()"
                   [childParada]="trackedVinculo()?.paradas ?? null"
                   [school]="getPrimeiraEscolaDaRota(trackedVinculo()?.rotas)"
                   [rotaId]="trackedVinculo()?.rota_id ?? null"
@@ -542,8 +672,13 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
 
                 <!-- Draggable / Collapsible Bottom Sheet with Trail Timeline ("Trilha de hoje") -->
                 @if (trackedVinculo(); as tv) {
-                  @let presencaTv = getPresenca(tv.crianca_id, tv.rota_id);
-                  @let stepIndex = getTimelineStepIndex(tv, presencaTv);
+                  @let usesIdaTv = usaSentido(tv.servico, 'ida');
+                  @let usesVoltaTv = usaSentido(tv.servico, 'volta');
+                  @let trilhaSentido = getEffectiveTrilhaSentido(tv);
+                  @let presencaTv = getPresenca(tv.crianca_id, tv.rota_id, trilhaSentido);
+                  @let stepsTv = getTimelineStepsForSentido(trilhaSentido);
+                  @let stepIndex = getTimelineStepIndex(tv, presencaTv, trilhaSentido);
+                  @let progressPct = getTimelineProgressPercent(stepIndex, stepsTv.length);
 
                   <div
                     class="absolute bottom-0 left-0 right-0 z-30 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md rounded-t-[28px] border-t border-amber-200/80 dark:border-slate-800 shadow-2xl transition-all duration-300"
@@ -587,20 +722,55 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                       @if (!sheetExpanded()) {
                         <div class="space-y-1.5">
                           <div class="flex items-center justify-between text-xs font-bold text-slate-600 dark:text-slate-300">
-                            <span>Progresso da viagem</span>
-                            <span>{{ stepIndex * 25 }}%</span>
+                            <span>Progresso ({{ formatSentidoShort(trilhaSentido) }})</span>
+                            <span>{{ progressPct }}%</span>
                           </div>
                           <div class="w-full h-2 bg-slate-200 dark:bg-slate-800 rounded-full overflow-hidden">
-                            <div class="h-full bg-[#22C55E] transition-all duration-300" [style.width.%]="stepIndex * 25"></div>
+                            <div class="h-full bg-[#22C55E] transition-all duration-300" [style.width.%]="progressPct"></div>
                           </div>
                         </div>
                       }
 
                       @if (sheetExpanded()) {
+                        @if (vanOtherSentidoMessage(); as otherMsg) {
+                          <div class="rounded-2xl bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 p-3 text-xs font-semibold text-slate-700 dark:text-slate-200 flex items-center gap-2">
+                            <mat-icon class="text-[18px] text-slate-500 shrink-0">info</mat-icon>
+                            <span>{{ otherMsg }}</span>
+                          </div>
+                        }
+
+                        <!-- Abas Ida / Volta -->
+                        @if (usesIdaTv && usesVoltaTv) {
+                          <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl bg-amber-50 dark:bg-slate-800 border border-amber-200/60 dark:border-slate-700">
+                            <button
+                              type="button"
+                              (click)="activeTrilhaTab.set('ida')"
+                              class="min-h-[38px] rounded-lg text-xs font-extrabold transition-colors"
+                              [class.bg-[#FFC83D]]="trilhaSentido === 'ida'"
+                              [class.text-[#1E293B]]="trilhaSentido === 'ida'"
+                              [class.text-slate-600]="trilhaSentido !== 'ida'"
+                              [class.dark:text-slate-300]="trilhaSentido !== 'ida'"
+                            >
+                              Ida (casa → escola)
+                            </button>
+                            <button
+                              type="button"
+                              (click)="activeTrilhaTab.set('volta')"
+                              class="min-h-[38px] rounded-lg text-xs font-extrabold transition-colors"
+                              [class.bg-[#3B82F6]]="trilhaSentido === 'volta'"
+                              [class.text-white]="trilhaSentido === 'volta'"
+                              [class.text-slate-600]="trilhaSentido !== 'volta'"
+                              [class.dark:text-slate-300]="trilhaSentido !== 'volta'"
+                            >
+                              Volta (escola → casa)
+                            </button>
+                          </div>
+                        }
+
                         @if (presencaTv?.status === 'faltou') {
                           <div class="rounded-2xl bg-[#FF6B6B]/15 p-3 text-xs font-bold text-red-700 dark:text-red-300 flex items-center gap-2">
                             <mat-icon class="text-[18px] text-[#FF6B6B]">event_busy</mat-icon>
-                            <span>Falta registrada para hoje.</span>
+                            <span>Falta registrada na {{ formatSentidoShort(trilhaSentido).toLowerCase() }}.</span>
                           </div>
                         } @else {
                           <!-- Trail Timeline Full -->
@@ -608,11 +778,11 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                             <div class="absolute top-5 left-6 right-6 h-1 bg-slate-200 dark:bg-slate-800 rounded-full" aria-hidden="true"></div>
                             <div
                               class="absolute top-5 left-6 h-1 bg-[#22C55E] rounded-full transition-all duration-300"
-                              [style.width.%]="stepIndex * 22"
+                              [style.width.%]="progressPct * 0.85"
                               aria-hidden="true"
                             ></div>
 
-                            @for (step of timelineSteps; track step.key; let idx = $index) {
+                            @for (step of stepsTv; track step.key; let idx = $index) {
                               <div class="relative z-10 flex flex-col items-center text-center flex-1 gap-1">
                                 <div
                                   class="w-8 h-8 rounded-full flex items-center justify-center border-2 transition-colors"
@@ -639,21 +809,27 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                             }
                           </div>
 
-                          <div class="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-3 gap-2 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                          <div
+                            class="pt-2 border-t border-slate-100 dark:border-slate-800 grid gap-2 text-[11px] text-slate-600 dark:text-slate-300 tabular-nums"
+                            [class.grid-cols-3]="trilhaSentido === 'ida'"
+                            [class.grid-cols-2]="trilhaSentido === 'volta'"
+                          >
                             <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-2.5">
-                              <div class="text-slate-400">Embarque</div>
+                              <div class="text-slate-400">{{ trilhaSentido === 'volta' ? 'Saída escola' : 'Embarque' }}</div>
                               <div class="font-bold mt-0.5">
                                 {{ presencaTv?.embarcou_em ? formatTime(presencaTv?.embarcou_em) : 'Aguardando' }}
                               </div>
                             </div>
-                            <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-2.5">
-                              <div class="text-slate-400">Escola</div>
-                              <div class="font-bold mt-0.5">
-                                {{ presencaTv?.chegou_escola_em ? formatTime(presencaTv?.chegou_escola_em) : 'Aguardando' }}
+                            @if (trilhaSentido === 'ida') {
+                              <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-2.5">
+                                <div class="text-slate-400">Escola</div>
+                                <div class="font-bold mt-0.5">
+                                  {{ presencaTv?.chegou_escola_em ? formatTime(presencaTv?.chegou_escola_em) : 'Aguardando' }}
+                                </div>
                               </div>
-                            </div>
+                            }
                             <div class="rounded-xl bg-[#FFFBEB] dark:bg-slate-800/70 p-2.5">
-                              <div class="text-slate-400">Desembarque</div>
+                              <div class="text-slate-400">{{ trilhaSentido === 'volta' ? 'Em casa' : 'Desembarque' }}</div>
                               <div class="font-bold mt-0.5">
                                 {{ presencaTv?.desembarcou_em ? formatTime(presencaTv?.desembarcou_em) : 'Aguardando' }}
                               </div>
@@ -661,7 +837,7 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                           </div>
                         }
 
-                        <!-- Absence Button / Locked State inside sheet -->
+                        <!-- Absence Button / Locked State inside sheet for active trilha sentido -->
                         @let lockedAfterBoarding = isChildAlreadyBoarded(presencaTv);
                         @if (lockedAfterBoarding) {
                           <div class="pt-2 space-y-2">
@@ -671,7 +847,7 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                               class="w-full min-h-[44px] px-3 rounded-xl bg-slate-200 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-bold text-xs flex items-center justify-center gap-1.5 cursor-not-allowed"
                             >
                               <mat-icon class="text-[17px]">lock</mat-icon>
-                              <span>{{ getLockedAbsenceLabel(presencaTv) }}</span>
+                              <span>{{ getLockedAbsenceLabel(presencaTv, trilhaSentido) }}</span>
                             </button>
                             <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
                               <span>Para qualquer imprevisto, ligue para o motorista</span>
@@ -689,8 +865,8 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                         } @else {
                           <button
                             type="button"
-                            (click)="presencaTv?.status === 'faltou' ? marcarFalta(tv.crianca_id, tv.rota_id, 'vai') : openAbsenceModal(tv)"
-                            [disabled]="togglingAbsenceId() === tv.crianca_id"
+                            (click)="presencaTv?.status === 'faltou' ? marcarFalta(tv.crianca_id, tv.rota_id, trilhaSentido, 'vai') : openAbsenceModal(tv, trilhaSentido)"
+                            [disabled]="togglingAbsenceId() === tv.crianca_id + ':' + trilhaSentido"
                             class="btn-tactile w-full min-h-[44px] rounded-xl font-bold text-xs flex items-center justify-center gap-2"
                             [class.bg-[#FF6B6B]]="presencaTv?.status !== 'faltou'"
                             [class.text-white]="presencaTv?.status !== 'faltou'"
@@ -698,7 +874,7 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                             [class.text-[#1E293B]]="presencaTv?.status === 'faltou'"
                           >
                             <mat-icon class="text-[18px]">{{ presencaTv?.status === 'faltou' ? 'undo' : 'event_busy' }}</mat-icon>
-                            <span>{{ presencaTv?.status === 'faltou' ? 'Desfazer falta' : 'Meu filho não vai hoje' }}</span>
+                            <span>{{ presencaTv?.status === 'faltou' ? 'Desfazer falta (' + formatSentidoShort(trilhaSentido).toLowerCase() + ')' : 'Não vai na ' + formatSentidoShort(trilhaSentido).toLowerCase() }}</span>
                           </button>
                         }
                       }
@@ -1147,13 +1323,72 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
         }
       }
 
+      <!-- Service Selection Modal ("Seu filho usa a van:") -->
+      @if (serviceModalVinculoId(); as srvVinculoId) {
+        <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 max-w-md w-full p-6 space-y-5 shadow-xl animate-view-enter">
+            <div class="flex items-center justify-between gap-3">
+              <div class="space-y-1">
+                <h3 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50">
+                  Seu filho usa a van:
+                </h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400">
+                  Escolha o tipo de serviço para {{ serviceModalChildName() || 'seu filho' }}. Você pode alterar depois se precisar.
+                </p>
+              </div>
+              <button type="button" (click)="closeServiceModal()" class="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl text-slate-500">
+                <mat-icon>close</mat-icon>
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3">
+              <button
+                type="button"
+                [disabled]="savingServicoId() === srvVinculoId"
+                (click)="salvarServico(srvVinculoId, 'ida_e_volta')"
+                class="btn-tactile min-h-[54px] px-4 rounded-2xl bg-[#FFC83D] hover:bg-amber-400 disabled:opacity-60 text-[#1E293B] font-display font-extrabold text-base flex items-center justify-center gap-2"
+              >
+                <mat-icon class="text-[22px]">swap_horiz</mat-icon>
+                <span>Ida e volta</span>
+              </button>
+              <button
+                type="button"
+                [disabled]="savingServicoId() === srvVinculoId"
+                (click)="salvarServico(srvVinculoId, 'so_ida')"
+                class="btn-tactile min-h-[54px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-amber-100 dark:hover:bg-slate-700 disabled:opacity-60 text-[#1E293B] dark:text-slate-100 font-display font-extrabold text-base flex items-center justify-center gap-2"
+              >
+                <mat-icon class="text-[22px]">wb_sunny</mat-icon>
+                <span>Só ida</span>
+              </button>
+              <button
+                type="button"
+                [disabled]="savingServicoId() === srvVinculoId"
+                (click)="salvarServico(srvVinculoId, 'so_volta')"
+                class="btn-tactile min-h-[54px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 hover:bg-blue-100 dark:hover:bg-slate-700 disabled:opacity-60 text-[#1E293B] dark:text-slate-100 font-display font-extrabold text-base flex items-center justify-center gap-2"
+              >
+                <mat-icon class="text-[22px]">home</mat-icon>
+                <span>Só volta</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
       <!-- Absence Observation Modal -->
-      @if (absenceModalVinculo(); as absV) {
+      @if (absenceModalTarget(); as absTarget) {
+        @let absV = absTarget.vinculo;
         <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 max-w-md w-full p-6 space-y-4 shadow-xl animate-view-enter">
             <div class="flex items-center justify-between">
               <h3 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50">
                 Avisar falta de {{ absV.criancas?.nome || 'filho' }}
+                @if (absTarget.modo === 'ida') {
+                  <span>(ida)</span>
+                } @else if (absTarget.modo === 'volta') {
+                  <span>(volta)</span>
+                } @else {
+                  <span>(ida e volta)</span>
+                }
               </h3>
               <button type="button" (click)="closeAbsenceModal()" class="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl text-slate-500">
                 <mat-icon>close</mat-icon>
@@ -1199,7 +1434,7 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
               </button>
               <button
                 type="button"
-                [disabled]="togglingAbsenceId() === absV.crianca_id"
+                [disabled]="togglingAbsenceId() !== null"
                 (click)="confirmarFaltaComObservacao()"
                 class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#FF6B6B] hover:bg-red-500 disabled:opacity-60 text-white font-extrabold text-sm"
               >
@@ -1315,8 +1550,12 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
   public alertsSoundEnabled = signal<boolean>(false);
   public APP_VERSION = APP_VERSION;
   public noSignalAlert = signal<{ sinceTime: string; driverPhone: string | null } | null>(null);
-  public absenceModalVinculo = signal<Vinculo | null>(null);
+  public absenceModalTarget = signal<{ vinculo: Vinculo; modo: 'ida' | 'volta' | 'ambos' } | null>(null);
   public absenceObsControl = new FormControl('', { nonNullable: true });
+  public serviceModalVinculoId = signal<string | null>(null);
+  public serviceModalChildName = signal<string>('');
+  public savingServicoId = signal<string | null>(null);
+  public activeTrilhaTab = signal<SentidoViagem>('ida');
   public avisosHoje = signal<Aviso[]>([]);
   public driverPhones = signal<Record<string, { nome: string; telefone: string | null }>>({});
 
@@ -1337,25 +1576,49 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     return approved.find((v) => v.id === this.trackedVinculoId()) ?? approved[0];
   });
 
-  public proximityAlertText = computed(() => {
-    const pos = this.currentVanPos();
+  public isVanVisibleForChild = computed(() => {
     const tv = this.trackedVinculo();
-    if (!pos || !tv?.rotas?.ativa || !tv.paradas?.lat || !tv.paradas?.lng) {
-      return null;
-    }
-    const dist = calculateDistanceMeters(pos.lat, pos.lng, tv.paradas.lat, tv.paradas.lng);
-    if (dist <= 500) {
-      return `A van está a cerca de ${Math.round(dist)} m do ponto de embarque (${tv.paradas.nome}).`;
+    if (!tv?.rotas?.ativa || !tv.rotas.sentido_ativo) return false;
+    return this.usaSentido(tv.servico, tv.rotas.sentido_ativo);
+  });
+
+  public vanOtherSentidoMessage = computed<string | null>(() => {
+    const tv = this.trackedVinculo();
+    if (!tv?.rotas?.ativa || !tv.rotas.sentido_ativo) return null;
+    if (!this.usaSentido(tv.servico, tv.rotas.sentido_ativo)) {
+      return `A van está na viagem de ${tv.rotas.sentido_ativo}, que seu filho não usa hoje`;
     }
     return null;
   });
 
-  public readonly timelineSteps = [
+  public proximityAlertText = computed(() => {
+    const pos = this.currentVanPos();
+    const tv = this.trackedVinculo();
+    if (!pos || !this.isVanVisibleForChild() || !tv?.paradas?.lat || !tv.paradas?.lng) {
+      return null;
+    }
+    const dist = calculateDistanceMeters(pos.lat, pos.lng, tv.paradas.lat, tv.paradas.lng);
+    if (dist <= 500) {
+      return tv.rotas?.sentido_ativo === 'volta'
+        ? `A van está a cerca de ${Math.round(dist)} m de casa para entregar seu filho.`
+        : `A van está a cerca de ${Math.round(dist)} m do ponto de embarque (${tv.paradas.nome}).`;
+    }
+    return null;
+  });
+
+  public readonly timelineStepsIda = [
     { key: 'vai', label: 'Aguardando', icon: 'schedule' },
     { key: 'a_caminho', label: 'A caminho', icon: 'directions_bus' },
     { key: 'embarcou', label: 'Embarcou', icon: 'login' },
     { key: 'chegou_escola', label: 'Na escola', icon: 'school' },
     { key: 'desembarcou', label: 'Desembarcou', icon: 'done_all' },
+  ];
+
+  public readonly timelineStepsVolta = [
+    { key: 'vai', label: 'Aguardando na escola', icon: 'school' },
+    { key: 'embarcou', label: 'Embarcou', icon: 'login' },
+    { key: 'a_caminho', label: 'A caminho de casa', icon: 'directions_bus' },
+    { key: 'desembarcou', label: 'Em casa', icon: 'home' },
   ];
 
   public criancaForm = new FormGroup({
@@ -1462,24 +1725,90 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     return formatTimeShort(iso);
   }
 
-  getPresenca(criancaId: string, rotaId: string): Presenca | null {
+  usaSentido(servico?: TipoServico | null, sentido: SentidoViagem = 'ida'): boolean {
+    const s = servico ?? 'ida_e_volta';
+    if (s === 'so_ida') return sentido === 'ida';
+    if (s === 'so_volta') return sentido === 'volta';
+    return true;
+  }
+
+  formatServicoLabel(servico?: TipoServico | null): string {
+    if (servico === 'so_ida') return 'Só ida';
+    if (servico === 'so_volta') return 'Só volta';
+    return 'Ida e volta';
+  }
+
+  formatSentidoShort(sentido?: SentidoViagem | null): string {
+    return sentido === 'volta' ? 'Volta' : 'Ida';
+  }
+
+  getEffectiveSentidoForCard(v: Vinculo): SentidoViagem {
+    const ativo = v.rotas?.ativa ? v.rotas.sentido_ativo : null;
+    if (ativo && this.usaSentido(v.servico, ativo)) {
+      return ativo;
+    }
+    if (!this.usaSentido(v.servico, 'ida') && this.usaSentido(v.servico, 'volta')) {
+      return 'volta';
+    }
+    return 'ida';
+  }
+
+  getEffectiveTrilhaSentido(v: Vinculo): SentidoViagem {
+    const tab = this.activeTrilhaTab();
+    if (this.usaSentido(v.servico, tab)) {
+      return tab;
+    }
+    return this.getEffectiveSentidoForCard(v);
+  }
+
+  getTimelineStepsForSentido(sentido: SentidoViagem) {
+    return sentido === 'volta' ? this.timelineStepsVolta : this.timelineStepsIda;
+  }
+
+  getTimelineProgressPercent(stepIndex: number, totalSteps: number): number {
+    if (totalSteps <= 1) return 0;
+    return Math.min(100, Math.round((stepIndex / (totalSteps - 1)) * 100));
+  }
+
+  getPresenca(
+    criancaId: string,
+    rotaId: string,
+    sentido: SentidoViagem = 'ida'
+  ): Presenca | null {
     return (
-      this.presencasHoje().find((p) => p.crianca_id === criancaId && p.rota_id === rotaId) ?? null
+      this.presencasHoje().find(
+        (p) =>
+          p.crianca_id === criancaId &&
+          p.rota_id === rotaId &&
+          (p.sentido ?? 'ida') === sentido
+      ) ?? null
     );
   }
 
-  getTimelineStepIndex(vinculo: Vinculo, presenca: Presenca | null): number {
+  getTimelineStepIndex(
+    vinculo: Vinculo,
+    presenca: Presenca | null,
+    sentido: SentidoViagem
+  ): number {
     const status: StatusPresenca = presenca?.status ?? 'vai';
+    if (sentido === 'volta') {
+      if (status === 'desembarcou') return 3;
+      if (status === 'embarcou') {
+        return vinculo.rotas?.ativa && vinculo.rotas.sentido_ativo === 'volta' ? 2 : 1;
+      }
+      return 0;
+    }
     if (status === 'desembarcou') return 4;
     if (status === 'chegou_escola') return 3;
     if (status === 'embarcou') return 2;
-    if (vinculo.rotas?.ativa) return 1;
+    if (vinculo.rotas?.ativa && (vinculo.rotas.sentido_ativo ?? 'ida') === 'ida') return 1;
     return 0;
   }
 
   getStatusBadge(
     vinculo: Vinculo,
-    presenca: Presenca | null
+    presenca: Presenca | null,
+    sentido: SentidoViagem
   ): { label: string; icon: string; time: string; bgClass: string } {
     if (vinculo.status === 'pendente') {
       return {
@@ -1502,15 +1831,15 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     switch (status) {
       case 'faltou':
         return {
-          label: 'Não vai hoje',
+          label: sentido === 'volta' ? 'Não vai na volta' : 'Não vai na ida',
           icon: 'event_busy',
           time: this.formatTime(presenca?.atualizado_em),
           bgClass: 'bg-[#FF6B6B]/15 text-red-700 dark:text-red-300',
         };
       case 'desembarcou':
         return {
-          label: 'Desembarcou',
-          icon: 'done_all',
+          label: sentido === 'volta' ? 'Entregue em casa' : 'Desembarcou na escola',
+          icon: sentido === 'volta' ? 'home' : 'done_all',
           time: this.formatTime(presenca?.desembarcou_em),
           bgClass: 'bg-[#22C55E]/15 text-emerald-700 dark:text-emerald-300',
         };
@@ -1523,15 +1852,22 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
         };
       case 'embarcou':
         return {
-          label: 'Embarcou na van',
+          label:
+            sentido === 'volta'
+              ? 'Embarcou na saída da escola'
+              : 'Embarcou na van',
           icon: 'directions_bus',
           time: this.formatTime(presenca?.embarcou_em),
           bgClass: 'bg-[#FFC83D]/25 text-[#1E293B] dark:text-amber-200',
         };
       default:
-        if (vinculo.rotas?.ativa) {
+        if (
+          vinculo.rotas?.ativa &&
+          vinculo.rotas.sentido_ativo === sentido &&
+          this.usaSentido(vinculo.servico, sentido)
+        ) {
           return {
-            label: 'A caminho',
+            label: sentido === 'volta' ? 'A caminho da escola' : 'A caminho',
             icon: 'directions_bus',
             time: '',
             bgClass: 'bg-[#3B82F6]/15 text-[#3B82F6] dark:text-blue-300',
@@ -1546,14 +1882,52 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     }
   }
 
+  closeServiceModal(): void {
+    this.serviceModalVinculoId.set(null);
+    this.serviceModalChildName.set('');
+  }
+
+  async salvarServico(vinculoId: string, servico: TipoServico): Promise<void> {
+    this.savingServicoId.set(vinculoId);
+    this.errorMsg.set(null);
+    try {
+      await this.vanKids.definirServico(vinculoId, servico);
+      this.vinculos.update((list) =>
+        list.map((v) => (v.id === vinculoId ? { ...v, servico } : v))
+      );
+      if (this.trackedVinculo()?.id === vinculoId) {
+        if (!this.usaSentido(servico, this.activeTrilhaTab())) {
+          this.activeTrilhaTab.set(servico === 'so_volta' ? 'volta' : 'ida');
+        }
+        await this.syncMapSubscription();
+      }
+      if (this.serviceModalVinculoId() === vinculoId) {
+        this.closeServiceModal();
+      }
+      this.showToast(`Serviço atualizado: ${this.formatServicoLabel(servico)}.`);
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.savingServicoId.set(null);
+    }
+  }
+
   async openChildOnMap(vinculoId: string): Promise<void> {
     this.trackedVinculoId.set(vinculoId);
+    const v = this.vinculos().find((item) => item.id === vinculoId);
+    if (v) {
+      this.activeTrilhaTab.set(this.getEffectiveSentidoForCard(v));
+    }
     this.activeTab.set('mapa');
     await this.syncMapSubscription();
   }
 
   async selectTrackedVinculo(vinculoId: string): Promise<void> {
     this.trackedVinculoId.set(vinculoId);
+    const v = this.vinculos().find((item) => item.id === vinculoId);
+    if (v) {
+      this.activeTrilhaTab.set(this.getEffectiveSentidoForCard(v));
+    }
     await this.syncMapSubscription();
   }
 
@@ -1667,8 +2041,14 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
 
     const tv = this.trackedVinculo();
     const rotaId = tv?.status === 'aprovado' ? tv.rota_id : null;
+    const canTrackVan = Boolean(
+      rotaId &&
+        tv?.rotas?.ativa &&
+        tv.rotas.sentido_ativo &&
+        this.usaSentido(tv.servico, tv.rotas.sentido_ativo)
+    );
 
-    if (!rotaId) {
+    if (!rotaId || !canTrackVan) {
       this.cleanupGpsChannel();
       this.currentVanPos.set(null);
       this.checkSignalTimeout();
@@ -1679,20 +2059,18 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
       this.cleanupGpsChannel();
       this.activeSubscribedRotaId = rotaId;
 
-      if (tv?.rotas?.ativa) {
-        try {
-          const latest = await this.vanKids.getUltimaPosicao(rotaId);
-          this.currentVanPos.set(latest);
-        } catch {
-          this.currentVanPos.set(null);
-        }
-      } else {
+      try {
+        const latest = await this.vanKids.getUltimaPosicao(rotaId);
+        this.currentVanPos.set(latest);
+      } catch {
         this.currentVanPos.set(null);
       }
 
       this.gpsChannel = this.vanKids.subscribePosicoesRota(rotaId, (novaPos) => {
-        this.currentVanPos.set(novaPos);
-        this.checkSignalTimeout();
+        if (this.isVanVisibleForChild()) {
+          this.currentVanPos.set(novaPos);
+          this.checkSignalTimeout();
+        }
       });
     }
     this.checkSignalTimeout();
@@ -1738,31 +2116,43 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
 
   private handleRealtimePresenca(presenca: Presenca): void {
     if (presenca.data !== this.todayIso) return;
+    const sentido: SentidoViagem = presenca.sentido ?? 'ida';
 
-    const prevStatus = this.getPresenca(presenca.crianca_id, presenca.rota_id)?.status;
-    if (presenca.status === 'chegou_escola' && prevStatus !== 'chegou_escola') {
+    const prevStatus = this.getPresenca(
+      presenca.crianca_id,
+      presenca.rota_id,
+      sentido
+    )?.status;
+    if (sentido === 'ida' && presenca.status === 'chegou_escola' && prevStatus !== 'chegou_escola') {
       this.triggerConfetti();
       this.showToast('A van chegou na escola!');
+    } else if (sentido === 'volta' && presenca.status === 'desembarcou' && prevStatus !== 'desembarcou') {
+      this.triggerConfetti();
+      this.showToast('Seu filho foi entregue em casa!');
     }
 
     this.presencasHoje.update((list) => {
       const idx = list.findIndex(
-        (p) => p.crianca_id === presenca.crianca_id && p.rota_id === presenca.rota_id
+        (p) =>
+          p.crianca_id === presenca.crianca_id &&
+          p.rota_id === presenca.rota_id &&
+          (p.sentido ?? 'ida') === sentido
       );
       if (idx >= 0) {
         const copy = [...list];
-        copy[idx] = { ...copy[idx], ...presenca };
+        copy[idx] = { ...copy[idx], ...presenca, sentido };
         return copy;
       }
-      return [...list, presenca];
+      return [...list, { ...presenca, sentido }];
     });
 
     if (this.isStatusLockedAfterBoarding(presenca.status)) {
-      const openModal = this.absenceModalVinculo();
+      const openTarget = this.absenceModalTarget();
       if (
-        openModal &&
-        openModal.crianca_id === presenca.crianca_id &&
-        openModal.rota_id === presenca.rota_id
+        openTarget &&
+        openTarget.vinculo.crianca_id === presenca.crianca_id &&
+        openTarget.vinculo.rota_id === presenca.rota_id &&
+        (openTarget.modo === 'ambos' || openTarget.modo === sentido)
       ) {
         this.closeAbsenceModal();
       }
@@ -1788,15 +2178,29 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
         list.map((v) => {
           if (v.rota_id === updatedRota.id && v.rotas) {
             affected = true;
-            return { ...v, rotas: { ...v.rotas, ativa: updatedRota.ativa } };
+            return {
+              ...v,
+              rotas: {
+                ...v.rotas,
+                ativa: updatedRota.ativa,
+                sentido_ativo: updatedRota.sentido_ativo ?? null,
+              },
+            };
           }
           return v;
         })
       );
-      if (affected && !updatedRota.ativa) {
-        this.currentVanPos.set(null);
-        this.noSignalAlert.set(null);
-      } else if (affected && updatedRota.ativa) {
+      if (affected) {
+        const tv = this.trackedVinculo();
+        if (tv && updatedRota.id === tv.rota_id && updatedRota.ativa && updatedRota.sentido_ativo) {
+          if (this.usaSentido(tv.servico, updatedRota.sentido_ativo)) {
+            this.activeTrilhaTab.set(updatedRota.sentido_ativo);
+          }
+        }
+        if (!updatedRota.ativa) {
+          this.currentVanPos.set(null);
+          this.noSignalAlert.set(null);
+        }
         void this.syncMapSubscription();
       }
     });
@@ -2017,11 +2421,20 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
   formatAvisoText(av: Aviso, childName?: string | null): string {
     const name = childName?.trim() || 'Seu filho';
     const hora = this.formatTime(av.criado_em);
+    const isVolta = av.sentido === 'volta';
     switch (av.tipo) {
-      case 'embarcou':
-        return hora ? `${name} embarcou na van às ${hora}` : `${name} embarcou na van`;
-      case 'desembarcou':
-        return hora ? `${name} desembarcou da van às ${hora}` : `${name} desembarcou da van`;
+      case 'embarcou': {
+        const base = isVolta
+          ? `${name} embarcou na saída da escola`
+          : `${name} embarcou na van`;
+        return hora ? `${base} às ${hora}` : base;
+      }
+      case 'desembarcou': {
+        const base = isVolta
+          ? `${name} foi entregue em casa`
+          : `${name} desembarcou na escola`;
+        return hora ? `${base} às ${hora}` : base;
+      }
       case 'chegou_escola':
         return hora ? `${name} chegou na escola às ${hora}` : `${name} chegou na escola`;
       case 'van_proxima_casa':
@@ -2098,7 +2511,13 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     return this.isStatusLockedAfterBoarding(presenca?.status ?? null);
   }
 
-  getLockedAbsenceLabel(presenca: Presenca | null): string {
+  getLockedAbsenceLabel(presenca: Presenca | null, sentido: SentidoViagem = 'ida'): string {
+    if (sentido === 'volta') {
+      if (presenca?.status === 'desembarcou') {
+        return 'Seu filho já foi entregue em casa';
+      }
+      return 'Seu filho já embarcou na saída';
+    }
     if (presenca?.status === 'chegou_escola' || presenca?.status === 'desembarcou') {
       return 'Seu filho já chegou na escola';
     }
@@ -2117,58 +2536,77 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     );
   }
 
-  openAbsenceModal(vinculo: Vinculo): void {
-    const current = this.getPresenca(vinculo.crianca_id, vinculo.rota_id);
-    if (this.isChildAlreadyBoarded(current)) {
-      this.errorMsg.set('Seu filho já embarcou, então não é mais possível avisar falta');
-      return;
+  openAbsenceModal(vinculo: Vinculo, modo: 'ida' | 'volta' | 'ambos'): void {
+    const sentidosToCheck: SentidoViagem[] = modo === 'ambos' ? ['ida', 'volta'] : [modo];
+    for (const s of sentidosToCheck) {
+      const current = this.getPresenca(vinculo.crianca_id, vinculo.rota_id, s);
+      if (this.isChildAlreadyBoarded(current)) {
+        this.errorMsg.set(`Seu filho já embarcou na ${s}, então não é mais possível avisar falta.`);
+        return;
+      }
     }
     this.absenceObsControl.setValue('');
-    this.absenceModalVinculo.set(vinculo);
+    this.absenceModalTarget.set({ vinculo, modo });
     if (vinculo.rotas?.motorista_id && !this.getDriverPhone(vinculo.rotas.motorista_id)) {
       void this.loadDriverPhones([vinculo.rotas.motorista_id]);
     }
   }
 
   closeAbsenceModal(): void {
-    this.absenceModalVinculo.set(null);
+    this.absenceModalTarget.set(null);
     this.absenceObsControl.setValue('');
   }
 
   async confirmarFaltaComObservacao(): Promise<void> {
-    const vinculo = this.absenceModalVinculo();
-    if (!vinculo) return;
+    const target = this.absenceModalTarget();
+    if (!target) return;
+    const { vinculo, modo } = target;
 
-    const current = this.getPresenca(vinculo.crianca_id, vinculo.rota_id);
-    if (this.isChildAlreadyBoarded(current)) {
+    const sentidos: SentidoViagem[] = modo === 'ambos' ? ['ida', 'volta'] : [modo];
+    const allowedSentidos = sentidos.filter(
+      (s) => !this.isChildAlreadyBoarded(this.getPresenca(vinculo.crianca_id, vinculo.rota_id, s))
+    );
+    if (allowedSentidos.length === 0) {
       this.closeAbsenceModal();
       this.errorMsg.set('Seu filho já embarcou, então não é mais possível avisar falta');
       return;
     }
 
     const observacao = this.absenceObsControl.value.trim() || null;
-    this.togglingAbsenceId.set(vinculo.crianca_id);
+    this.togglingAbsenceId.set(`${vinculo.crianca_id}:${modo}`);
     this.errorMsg.set(null);
 
     try {
-      const saved = await this.vanKids.upsertPresenca({
-        crianca_id: vinculo.crianca_id,
-        rota_id: vinculo.rota_id,
-        data: this.todayIso,
-        status: 'faltou',
-        observacao,
-      });
+      const savedList = await Promise.all(
+        allowedSentidos.map((sentido) =>
+          this.vanKids.upsertPresenca({
+            crianca_id: vinculo.crianca_id,
+            rota_id: vinculo.rota_id,
+            sentido,
+            data: this.todayIso,
+            status: 'faltou',
+            observacao,
+          })
+        )
+      );
 
       this.presencasHoje.update((list) => {
-        const idx = list.findIndex(
-          (p) => p.crianca_id === vinculo.crianca_id && p.rota_id === vinculo.rota_id
-        );
-        if (idx >= 0) {
-          const copy = [...list];
-          copy[idx] = saved;
-          return copy;
+        const next = [...list];
+        for (const saved of savedList) {
+          const s: SentidoViagem = saved.sentido ?? 'ida';
+          const idx = next.findIndex(
+            (p) =>
+              p.crianca_id === vinculo.crianca_id &&
+              p.rota_id === vinculo.rota_id &&
+              (p.sentido ?? 'ida') === s
+          );
+          if (idx >= 0) {
+            next[idx] = { ...saved, sentido: s };
+          } else {
+            next.push({ ...saved, sentido: s });
+          }
         }
-        return [...list, saved];
+        return next;
       });
 
       this.closeAbsenceModal();
@@ -2185,42 +2623,53 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     }
   }
 
-  async marcarFalta(criancaId: string, rotaId: string, status: 'faltou' | 'vai'): Promise<void> {
-    const current = this.getPresenca(criancaId, rotaId);
+  async marcarFalta(
+    criancaId: string,
+    rotaId: string,
+    sentido: SentidoViagem,
+    status: 'faltou' | 'vai'
+  ): Promise<void> {
+    const current = this.getPresenca(criancaId, rotaId, sentido);
     if (this.isChildAlreadyBoarded(current)) {
-      this.errorMsg.set('Seu filho já embarcou, então não é mais possível avisar falta');
+      this.errorMsg.set(`Seu filho já embarcou na ${sentido}, então não é mais possível alterar a falta.`);
       return;
     }
 
-    this.togglingAbsenceId.set(criancaId);
+    this.togglingAbsenceId.set(`${criancaId}:${sentido}`);
     this.errorMsg.set(null);
 
     try {
       const saved = await this.vanKids.upsertPresenca({
         crianca_id: criancaId,
         rota_id: rotaId,
+        sentido,
         data: this.todayIso,
         status,
       });
 
       this.presencasHoje.update((list) => {
-        const idx = list.findIndex((p) => p.crianca_id === criancaId && p.rota_id === rotaId);
+        const idx = list.findIndex(
+          (p) =>
+            p.crianca_id === criancaId &&
+            p.rota_id === rotaId &&
+            (p.sentido ?? 'ida') === sentido
+        );
         if (idx >= 0) {
           const copy = [...list];
-          copy[idx] = saved;
+          copy[idx] = { ...saved, sentido };
           return copy;
         }
-        return [...list, saved];
+        return [...list, { ...saved, sentido }];
       });
 
       this.showToast(
         status === 'faltou'
-          ? 'Falta avisada para o motorista.'
-          : 'Aviso de falta desfeito.'
+          ? `Falta avisada para o motorista (${sentido}).`
+          : `Aviso de falta desfeito (${sentido}).`
       );
     } catch (err) {
       if (this.isPermission42501Error(err)) {
-        this.errorMsg.set('Seu filho já embarcou, então não é mais possível avisar falta');
+        this.errorMsg.set(`Seu filho já embarcou na ${sentido}, então não é mais possível avisar falta.`);
       } else {
         this.errorMsg.set(formatSupabaseError(err));
       }
@@ -2357,7 +2806,7 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     this.schoolMismatchWarning.set(null);
 
     try {
-      await this.vanKids.entrarPorConvite({
+      const returnedId = await this.vanKids.entrarPorConvite({
         codigo: normalizedCode,
         criancaId: crianca_id,
         paradaId: parada_id || null,
@@ -2369,16 +2818,27 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
       await this.loadAll();
 
       // Compare child school with rota_escolas of the joined route (without blocking the request)
-      const matchedVinculo = this.vinculos().find(
-        (v) =>
-          v.crianca_id === crianca_id &&
-          v.rotas?.codigo_convite?.toUpperCase() === normalizedCode
-      );
+      const matchedVinculo =
+        (returnedId ? this.vinculos().find((v) => v.id === returnedId) : undefined) ??
+        this.vinculos().find(
+          (v) =>
+            v.crianca_id === crianca_id &&
+            v.rotas?.codigo_convite?.toUpperCase() === normalizedCode
+        );
       const routeSchoolIds = this.getRouteSchoolIds(matchedVinculo?.rotas);
 
       if (childEscolaId && routeSchoolIds.length > 0 && !routeSchoolIds.includes(childEscolaId)) {
         this.schoolMismatchWarning.set(
           'A escola desta rota é diferente da escola do seu filho. Confirme com o motorista.'
+        );
+      }
+
+      if (matchedVinculo?.id) {
+        this.serviceModalVinculoId.set(matchedVinculo.id);
+        this.serviceModalChildName.set(
+          matchedVinculo.criancas?.nome ||
+            this.criancas().find((c) => c.id === crianca_id)?.nome ||
+            ''
         );
       }
 
@@ -2486,11 +2946,24 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     this.errorMsg.set(null);
 
     try {
-      await this.vanKids.solicitarVaga(rotaId, criancaId);
+      const returnedId = await this.vanKids.solicitarVaga(rotaId, criancaId);
       this.joinMode.set('codigo');
       this.hasSearchedBySchool.set(false);
       this.searchResults.set([]);
       await this.loadAll();
+
+      const matchedVinculo =
+        (returnedId ? this.vinculos().find((v) => v.id === returnedId) : undefined) ??
+        this.vinculos().find((v) => v.crianca_id === criancaId && v.rota_id === rotaId);
+      if (matchedVinculo?.id) {
+        this.serviceModalVinculoId.set(matchedVinculo.id);
+        this.serviceModalChildName.set(
+          matchedVinculo.criancas?.nome ||
+            this.criancas().find((c) => c.id === criancaId)?.nome ||
+            ''
+        );
+      }
+
       this.showToast('Pedido enviado! Aguarde a aprovação do motorista');
       this.activeTab.set('inicio');
     } catch (err) {

@@ -3,4 +3,4 @@ export const RAIO_AVISO_METROS = 500;
 export const RAIO_CONFIRMAR_ESCOLA_METROS = 100;
 export const MINUTOS_SEM_SINAL = 3;
 export const BATERIA_BAIXA = 20;
-export const APP_VERSION = 'v2026-12-22-1';
+export const APP_VERSION = 'v2026-12-23-1';

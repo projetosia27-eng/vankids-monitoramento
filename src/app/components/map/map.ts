@@ -173,6 +173,8 @@ export class MapComponent implements AfterViewInit, OnDestroy {
   public absoluteFill = input<boolean>(false);
   public rotaId = input<string | null>(null);
   public rota = input<Rota | null>(null);
+  public hideVan = input<boolean>(false);
+  public blockedMessage = input<string | null>(null);
 
   private platformId = inject(PLATFORM_ID);
   private map: import('leaflet').Map | null = null;
@@ -207,13 +209,18 @@ export class MapComponent implements AfterViewInit, OnDestroy {
 
   constructor() {
     effect(() => {
-      const pos = this.vanPosition() || this.latestFetchedPos();
+      const hidden = this.hideVan();
+      const pos = hidden ? null : this.vanPosition() || this.latestFetchedPos();
       const stop = this.childParada();
       const school = this.school();
       const stops = this.allStops();
+      const _blocked = this.blockedMessage();
+      void _blocked;
 
-      if (pos?.criado_em) {
+      if (!hidden && pos?.criado_em) {
         this.activePositionTime.set(pos.criado_em);
+      } else if (hidden) {
+        this.activePositionTime.set(null);
       }
 
       if (this.map && this.leafletModule) {
@@ -224,7 +231,8 @@ export class MapComponent implements AfterViewInit, OnDestroy {
     effect(() => {
       const rId = this.rotaId();
       const rot = this.rota();
-      if (rId && rot?.ativa && isPlatformBrowser(this.platformId)) {
+      const hidden = this.hideVan();
+      if (rId && rot?.ativa && !hidden && isPlatformBrowser(this.platformId)) {
         this.startRealtimeAndPolling(rId);
       } else {
         this.stopRealtimeAndPolling();
@@ -455,9 +463,20 @@ export class MapComponent implements AfterViewInit, OnDestroy {
   async localizarVan(): Promise<void> {
     const rot = this.rota();
     const rId = this.rotaId();
+    const blocked = this.blockedMessage();
+
+    if (blocked) {
+      this.toastMsg.set(blocked);
+      return;
+    }
 
     if (!rot || !rot.ativa) {
       this.toastMsg.set('A van ainda não saiu. Você será avisado quando a rota começar.');
+      return;
+    }
+
+    if (this.hideVan()) {
+      this.toastMsg.set('A localização da van não está disponível para este sentido.');
       return;
     }
 
@@ -599,9 +618,13 @@ export class MapComponent implements AfterViewInit, OnDestroy {
 
     const safeStops = lista(stops);
     const rot = this.rota();
-    if (!rot || !rot.ativa) {
+    const hidden = this.hideVan();
+    const blocked = this.blockedMessage();
+    if (blocked) {
+      this.mapStatusMessage.set(blocked);
+    } else if (!rot || !rot.ativa) {
       this.mapStatusMessage.set('A van ainda não saiu');
-    } else if (!pos) {
+    } else if (hidden || !pos) {
       this.mapStatusMessage.set('Aguardando a localização da van');
     } else {
       this.mapStatusMessage.set(`Van atualizada às ${formatTimeShort(pos.criado_em)}`);
@@ -609,7 +632,12 @@ export class MapComponent implements AfterViewInit, OnDestroy {
 
     // Etapa: marcador da van
     try {
-      if (pos && isValidCoord(pos.lat) && isValidCoord(pos.lng)) {
+      if (hidden || !pos || !isValidCoord(pos.lat) || !isValidCoord(pos.lng)) {
+        if (this.vanMarker) {
+          this.vanMarker.remove();
+          this.vanMarker = null;
+        }
+      } else {
         this.updateVanMarker(pos.lat, pos.lng);
       }
       this.clearStageError('marcador da van');
