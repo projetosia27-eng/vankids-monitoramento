@@ -72,6 +72,8 @@ export interface Rota {
   ativa: boolean;
   sentido_ativo?: SentidoViagem | null;
   visivel_na_busca?: boolean;
+  modo_teste?: boolean | null;
+  raio_validacao_m?: number | null;
   rota_escolas?: RotaEscola[];
   paradas?: Parada[];
 }
@@ -96,6 +98,22 @@ export interface Crianca {
   bairros?: { nome: string } | null;
   escola_nome?: string | null;
   observacoes?: string | null;
+  // Endereço residencial principal (usado na IDA e como padrão na VOLTA)
+  cep?: string | null;
+  rua?: string | null;
+  numero?: string | null;
+  ponto_referencia?: string | null;
+  lat?: number | null;
+  lng?: number | null;
+  // Segundo endereço opcional (usado somente na VOLTA, ex.: casa da avó)
+  volta_cep?: string | null;
+  volta_rua?: string | null;
+  volta_numero?: string | null;
+  volta_bairro_id?: string | null;
+  volta_bairros?: { nome: string } | null;
+  volta_ponto_referencia?: string | null;
+  volta_lat?: number | null;
+  volta_lng?: number | null;
 }
 
 export type StatusVinculo = 'pendente' | 'aprovado' | 'recusado';
@@ -121,6 +139,13 @@ export type StatusPresenca =
   | 'desembarcou'
   | 'chegou_escola';
 
+export type ValidacaoPresenca =
+  | 'ok'
+  | 'manual_longe'
+  | 'sem_gps'
+  | 'sem_referencia'
+  | 'teste';
+
 export interface Presenca {
   id?: string;
   crianca_id: string;
@@ -129,6 +154,9 @@ export interface Presenca {
   sentido: SentidoViagem;
   status: StatusPresenca;
   observacao?: string | null;
+  confirmado_manual?: boolean | null;
+  validacao?: ValidacaoPresenca | null;
+  distancia_m?: number | null;
   embarcou_em?: string | null;
   desembarcou_em?: string | null;
   chegou_escola_em?: string | null;

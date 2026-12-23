@@ -34,6 +34,7 @@ export class VanKidsService {
   private escolasCaieirasInFlight: Promise<Escola[]> | null = null;
   private bairrosCaieirasCache: Bairro[] | null = null;
   private bairrosCaieirasInFlight: Promise<Bairro[]> | null = null;
+  private avisosPermissionDenied = false;
 
   // ---------------- CATÁLOGO CAIEIRAS (Escolas & Bairros) ----------------
   async getEscolasCaieiras(forceRefresh = false): Promise<Escola[]> {
@@ -283,7 +284,7 @@ export class VanKidsService {
         ativa: false,
         sentido_ativo: null,
       })
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca, modo_teste, raio_validacao_m')
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao criar rota.'));
@@ -327,7 +328,7 @@ export class VanKidsService {
       })
       .eq('id', id)
       .eq('motorista_id', motoristaId)
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca, modo_teste, raio_validacao_m')
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar rota.'));
@@ -386,7 +387,7 @@ export class VanKidsService {
       .update({ ativa, sentido_ativo: ativa ? sentidoAtivo : null })
       .eq('id', id)
       .eq('motorista_id', motoristaId)
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca, modo_teste, raio_validacao_m')
       .single();
 
     if (error) throw new Error(formatSupabaseError(error, 'Erro ao atualizar status da rota.'));
@@ -399,11 +400,26 @@ export class VanKidsService {
       .update({ visivel_na_busca: visivel })
       .eq('id', id)
       .eq('motorista_id', motoristaId)
-      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca')
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca, modo_teste, raio_validacao_m')
       .single();
 
     if (error) {
       throw new Error(formatSupabaseError(error, 'Erro ao atualizar visibilidade da rota na busca.'));
+    }
+    return data as Rota;
+  }
+
+  async setRotaModoTeste(id: string, motoristaId: string, modoTeste: boolean): Promise<Rota> {
+    const { data, error } = await supabase
+      .from('rotas')
+      .update({ modo_teste: modoTeste })
+      .eq('id', id)
+      .eq('motorista_id', motoristaId)
+      .select('id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, visivel_na_busca, modo_teste, raio_validacao_m')
+      .single();
+
+    if (error) {
+      throw new Error(formatSupabaseError(error, 'Erro ao atualizar modo teste da rota.'));
     }
     return data as Rota;
   }
@@ -509,16 +525,32 @@ export class VanKidsService {
   }
 
   // ---------------- VÍNCULOS (Motorista) ----------------
-  async getVinculosDaRota(rotaId: string): Promise<Vinculo[]> {
-    const { data, error } = await supabase
-      .from('vinculos')
-      .select(
-        '*, criancas(pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, nome, ordem, lat, lng, bairro_id, bairros(nome))'
-      )
-      .eq('rota_id', rotaId);
+  private isMissingSchemaFeature(error: { code?: string; message?: string } | null | undefined): boolean {
+    if (!error) return false;
+    const code = error.code || '';
+    const msg = (error.message || '').toLowerCase();
+    return (
+      code === 'PGRST204' ||
+      code === 'PGRST200' ||
+      code === '42703' ||
+      msg.includes('could not find the') ||
+      msg.includes('does not exist')
+    );
+  }
 
-    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar vínculos da rota.'));
-    return lista(data as unknown as Vinculo | Vinculo[] | null);
+  async getVinculosDaRota(rotaId: string): Promise<Vinculo[]> {
+    const fullSelect =
+      '*, criancas(pai_id, nome, foto_url, escola_id, bairro_id, rua, numero, ponto_referencia, lat, lng, volta_rua, volta_numero, volta_bairro_id, volta_ponto_referencia, volta_lat, volta_lng, escolas(nome, tipo), bairros(nome), volta_bairros:bairros!criancas_volta_bairro_id_fkey(nome)), paradas(id, nome, ordem, lat, lng, bairro_id, bairros(nome))';
+    const fallbackSelect =
+      '*, criancas(pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, nome, ordem, lat, lng, bairro_id, bairros(nome))';
+
+    let res = await supabase.from('vinculos').select(fullSelect).eq('rota_id', rotaId);
+    if (res.error && this.isMissingSchemaFeature(res.error)) {
+      res = await supabase.from('vinculos').select(fallbackSelect).eq('rota_id', rotaId);
+    }
+
+    if (res.error) throw new Error(formatSupabaseError(res.error, 'Erro ao carregar vínculos da rota.'));
+    return lista(res.data as unknown as Vinculo | Vinculo[] | null);
   }
 
   async getPerfisTelefones(
@@ -612,15 +644,27 @@ export class VanKidsService {
   }
 
   // ---------------- CRIANÇAS (Pai) ----------------
+  private readonly criancaFullSelect =
+    '*, escolas(nome, tipo), bairros(nome), volta_bairros:bairros!criancas_volta_bairro_id_fkey(nome)';
+  private readonly criancaFallbackSelect = '*, escolas(nome, tipo), bairros(nome)';
+
   async getCriancasDoPai(paiId: string): Promise<Crianca[]> {
-    const { data, error } = await supabase
+    let res = await supabase
       .from('criancas')
-      .select('*, escolas(nome, tipo), bairros(nome)')
+      .select(this.criancaFullSelect)
       .eq('pai_id', paiId)
       .order('nome', { ascending: true });
 
-    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar seus filhos.'));
-    return lista(data as unknown as Crianca | Crianca[] | null);
+    if (res.error && this.isMissingSchemaFeature(res.error)) {
+      res = await supabase
+        .from('criancas')
+        .select(this.criancaFallbackSelect)
+        .eq('pai_id', paiId)
+        .order('nome', { ascending: true });
+    }
+
+    if (res.error) throw new Error(formatSupabaseError(res.error, 'Erro ao carregar seus filhos.'));
+    return lista(res.data as unknown as Crianca | Crianca[] | null);
   }
 
   async createCrianca(payload: {
@@ -631,6 +675,17 @@ export class VanKidsService {
     bairro_id?: string | null;
     escola_nome?: string | null;
     observacoes?: string | null;
+    rua?: string | null;
+    numero?: string | null;
+    ponto_referencia?: string | null;
+    lat?: number | null;
+    lng?: number | null;
+    volta_rua?: string | null;
+    volta_numero?: string | null;
+    volta_bairro_id?: string | null;
+    volta_ponto_referencia?: string | null;
+    volta_lat?: number | null;
+    volta_lng?: number | null;
   }): Promise<Crianca> {
     const basePayload: Record<string, unknown> = {
       pai_id: payload.pai_id,
@@ -642,18 +697,37 @@ export class VanKidsService {
     const fullPayload: Record<string, unknown> = { ...basePayload };
     if (payload.foto_url?.trim()) fullPayload['foto_url'] = payload.foto_url.trim();
     if (payload.observacoes?.trim()) fullPayload['observacoes'] = payload.observacoes.trim();
+    if (payload.rua !== undefined) fullPayload['rua'] = payload.rua?.trim() || null;
+    if (payload.numero !== undefined) fullPayload['numero'] = payload.numero?.trim() || null;
+    if (payload.ponto_referencia !== undefined) {
+      fullPayload['ponto_referencia'] = payload.ponto_referencia?.trim() || null;
+    }
+    if (payload.lat !== undefined) fullPayload['lat'] = payload.lat;
+    if (payload.lng !== undefined) fullPayload['lng'] = payload.lng;
+    if (payload.volta_rua !== undefined) fullPayload['volta_rua'] = payload.volta_rua?.trim() || null;
+    if (payload.volta_numero !== undefined) {
+      fullPayload['volta_numero'] = payload.volta_numero?.trim() || null;
+    }
+    if (payload.volta_bairro_id !== undefined) {
+      fullPayload['volta_bairro_id'] = payload.volta_bairro_id || null;
+    }
+    if (payload.volta_ponto_referencia !== undefined) {
+      fullPayload['volta_ponto_referencia'] = payload.volta_ponto_referencia?.trim() || null;
+    }
+    if (payload.volta_lat !== undefined) fullPayload['volta_lat'] = payload.volta_lat;
+    if (payload.volta_lng !== undefined) fullPayload['volta_lng'] = payload.volta_lng;
 
     let res = await supabase
       .from('criancas')
       .insert(fullPayload)
-      .select('*, escolas(nome, tipo), bairros(nome)')
+      .select(this.criancaFullSelect)
       .single();
 
-    if (res.error && res.error.code === 'PGRST204') {
+    if (res.error && this.isMissingSchemaFeature(res.error)) {
       res = await supabase
         .from('criancas')
         .insert(basePayload)
-        .select('*, escolas(nome, tipo), bairros(nome)')
+        .select(this.criancaFallbackSelect)
         .single();
     }
 
@@ -670,38 +744,106 @@ export class VanKidsService {
       escola_id?: string | null;
       bairro_id?: string | null;
       escola_nome?: string | null;
+      rua?: string | null;
+      numero?: string | null;
+      ponto_referencia?: string | null;
+      lat?: number | null;
+      lng?: number | null;
+      volta_rua?: string | null;
+      volta_numero?: string | null;
+      volta_bairro_id?: string | null;
+      volta_ponto_referencia?: string | null;
+      volta_lat?: number | null;
+      volta_lng?: number | null;
     }
   ): Promise<Crianca> {
-    const fullPayload: Record<string, unknown> = {
+    const basePayload: Record<string, unknown> = {
       nome: payload.nome.trim(),
       escola_id: payload.escola_id || null,
       bairro_id: payload.bairro_id || null,
     };
+    const fullPayload: Record<string, unknown> = { ...basePayload };
     if (payload.foto_url !== undefined) fullPayload['foto_url'] = payload.foto_url?.trim() || null;
+    if (payload.rua !== undefined) fullPayload['rua'] = payload.rua?.trim() || null;
+    if (payload.numero !== undefined) fullPayload['numero'] = payload.numero?.trim() || null;
+    if (payload.ponto_referencia !== undefined) {
+      fullPayload['ponto_referencia'] = payload.ponto_referencia?.trim() || null;
+    }
+    if (payload.lat !== undefined) fullPayload['lat'] = payload.lat;
+    if (payload.lng !== undefined) fullPayload['lng'] = payload.lng;
+    if (payload.volta_rua !== undefined) fullPayload['volta_rua'] = payload.volta_rua?.trim() || null;
+    if (payload.volta_numero !== undefined) {
+      fullPayload['volta_numero'] = payload.volta_numero?.trim() || null;
+    }
+    if (payload.volta_bairro_id !== undefined) {
+      fullPayload['volta_bairro_id'] = payload.volta_bairro_id || null;
+    }
+    if (payload.volta_ponto_referencia !== undefined) {
+      fullPayload['volta_ponto_referencia'] = payload.volta_ponto_referencia?.trim() || null;
+    }
+    if (payload.volta_lat !== undefined) fullPayload['volta_lat'] = payload.volta_lat;
+    if (payload.volta_lng !== undefined) fullPayload['volta_lng'] = payload.volta_lng;
 
     let res = await supabase
       .from('criancas')
       .update(fullPayload)
       .eq('id', id)
       .eq('pai_id', paiId)
-      .select('*, escolas(nome, tipo), bairros(nome)')
+      .select(this.criancaFullSelect)
       .single();
 
-    if (res.error && res.error.code === 'PGRST204') {
+    if (res.error && this.isMissingSchemaFeature(res.error)) {
       res = await supabase
         .from('criancas')
-        .update({
-          nome: payload.nome.trim(),
-          escola_id: payload.escola_id || null,
-          bairro_id: payload.bairro_id || null,
-        })
+        .update(basePayload)
         .eq('id', id)
         .eq('pai_id', paiId)
-        .select('*, escolas(nome, tipo), bairros(nome)')
+        .select(this.criancaFallbackSelect)
         .single();
     }
 
     if (res.error) throw new Error(formatSupabaseError(res.error, 'Erro ao atualizar criança.'));
+    return res.data as unknown as Crianca;
+  }
+
+  async clearCriancaEndereco(
+    id: string,
+    paiId: string,
+    tipo: 'principal' | 'volta'
+  ): Promise<Crianca> {
+    const clearPayload: Record<string, unknown> =
+      tipo === 'principal'
+        ? {
+            rua: null,
+            numero: null,
+            ponto_referencia: null,
+            lat: null,
+            lng: null,
+          }
+        : {
+            volta_rua: null,
+            volta_numero: null,
+            volta_bairro_id: null,
+            volta_ponto_referencia: null,
+            volta_lat: null,
+            volta_lng: null,
+          };
+
+    const res = await supabase
+      .from('criancas')
+      .update(clearPayload)
+      .eq('id', id)
+      .eq('pai_id', paiId)
+      .select(this.criancaFullSelect)
+      .single();
+
+    if (res.error && this.isMissingSchemaFeature(res.error)) {
+      throw new Error(
+        'As colunas de endereço ainda não foram criadas no banco. Execute o script supabase/add_endereco_residencial.sql no SQL Editor do Supabase.'
+      );
+    }
+
+    if (res.error) throw new Error(formatSupabaseError(res.error, 'Erro ao apagar endereço.'));
     return res.data as unknown as Crianca;
   }
 
@@ -811,15 +953,18 @@ export class VanKidsService {
   async getVinculosDoPai(criancaIds: string[]): Promise<Vinculo[]> {
     if (criancaIds.length === 0) return [];
 
-    const { data, error } = await supabase
-      .from('vinculos')
-      .select(
-        '*, criancas(id, pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)), rotas(id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, rota_escolas(ordem, escola_id, lat, lng, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)))'
-      )
-      .in('crianca_id', criancaIds);
+    const fullSelect =
+      '*, criancas(id, pai_id, nome, foto_url, escola_id, bairro_id, rua, numero, ponto_referencia, lat, lng, volta_rua, volta_numero, volta_bairro_id, volta_ponto_referencia, volta_lat, volta_lng, escolas(nome, tipo), bairros(nome), volta_bairros:bairros!criancas_volta_bairro_id_fkey(nome)), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)), rotas(id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, rota_escolas(ordem, escola_id, lat, lng, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)))';
+    const fallbackSelect =
+      '*, criancas(id, pai_id, nome, foto_url, escola_id, bairro_id, escolas(nome, tipo), bairros(nome)), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)), rotas(id, motorista_id, nome, turno, codigo_convite, ativa, sentido_ativo, rota_escolas(ordem, escola_id, lat, lng, escolas(id, nome, tipo, endereco, bairros(nome))), paradas(id, rota_id, nome, endereco, bairro_id, lat, lng, ordem, bairros(nome)))';
 
-    if (error) throw new Error(formatSupabaseError(error, 'Erro ao carregar vínculos dos filhos.'));
-    const vinculos = lista(data as unknown as Vinculo | Vinculo[] | null);
+    let res = await supabase.from('vinculos').select(fullSelect).in('crianca_id', criancaIds);
+    if (res.error && this.isMissingSchemaFeature(res.error)) {
+      res = await supabase.from('vinculos').select(fallbackSelect).in('crianca_id', criancaIds);
+    }
+
+    if (res.error) throw new Error(formatSupabaseError(res.error, 'Erro ao carregar vínculos dos filhos.'));
+    const vinculos = lista(res.data as unknown as Vinculo | Vinculo[] | null);
     return vinculos.map((v) =>
       v.rotas ? { ...v, rotas: this.normalizeRota(v.rotas) } : v
     );
@@ -890,10 +1035,15 @@ export class VanKidsService {
     status: StatusPresenca;
     observacao?: string | null;
     data?: string;
+    confirmado_manual?: boolean;
   }): Promise<Presenca> {
     const dataIso = params.data ?? getTodayIsoDate();
     const nowIso = new Date().toISOString();
     const conflictKey = 'crianca_id,rota_id,data,sentido';
+    const isConfirmationStatus =
+      params.status === 'embarcou' ||
+      params.status === 'desembarcou' ||
+      params.status === 'chegou_escola';
 
     const basePayload: Record<string, unknown> = {
       crianca_id: params.crianca_id,
@@ -902,6 +1052,9 @@ export class VanKidsService {
       sentido: params.sentido,
       status: params.status,
     };
+    if (isConfirmationStatus || params.confirmado_manual !== undefined) {
+      basePayload['confirmado_manual'] = params.confirmado_manual === true;
+    }
     if (params.observacao !== undefined) {
       basePayload['observacao'] = params.observacao?.trim() || null;
     }
@@ -939,10 +1092,11 @@ export class VanKidsService {
     }
 
     if (res.error) {
-      const err = Object.assign(
-        new Error(formatSupabaseError(res.error, 'Erro ao registrar presença.')),
-        { code: res.error.code }
-      );
+      const rawMessage = res.error.message || '';
+      const message = rawMessage.includes('LONGE_DO_LOCAL:')
+        ? rawMessage.trim()
+        : formatSupabaseError(res.error, 'Erro ao registrar presença.');
+      const err = Object.assign(new Error(message), { code: res.error.code });
       throw err;
     }
     return res.data as Presenca;
@@ -951,7 +1105,8 @@ export class VanKidsService {
   async registrarChegadaNaEscola(
     rotaId: string,
     criancaIds: string[],
-    sentido: SentidoViagem = 'ida'
+    sentido: SentidoViagem = 'ida',
+    confirmadoManual = false
   ): Promise<void> {
     if (criancaIds.length === 0) return;
     await Promise.all(
@@ -961,6 +1116,7 @@ export class VanKidsService {
           rota_id: rotaId,
           sentido,
           status: 'chegou_escola',
+          confirmado_manual: confirmadoManual,
         })
       )
     );
@@ -1126,7 +1282,7 @@ export class VanKidsService {
   // ---------------- AVISOS (Realtime & Ocorrências) ----------------
   async getAvisosHoje(rotaIds: string[]): Promise<Aviso[]> {
     const unique = [...new Set(rotaIds.filter(Boolean))];
-    if (unique.length === 0) return [];
+    if (unique.length === 0 || this.avisosPermissionDenied) return [];
 
     // Start of today in America/Sao_Paulo (-03:00)
     const todayIso = getTodayIsoDate();
@@ -1141,6 +1297,7 @@ export class VanKidsService {
 
     if (error) {
       if (error.code === '42501') {
+        this.avisosPermissionDenied = true;
         console.warn(
           'Sem permissão para ler a tabela public.avisos (42501). Execute supabase/fix_grants.sql no SQL Editor do Supabase.'
         );
@@ -1151,13 +1308,20 @@ export class VanKidsService {
     return lista(data as Aviso | Aviso[] | null);
   }
 
-  async criarAviso(payload: {
-    rota_id: string;
-    crianca_id?: string | null;
-    sentido?: SentidoViagem | null;
-    tipo: Exclude<TipoAviso, 'embarcou' | 'desembarcou' | 'chegou_escola'>;
-    mensagem: string;
-  }): Promise<Aviso | null> {
+  async criarAviso(
+    payload: {
+      rota_id: string;
+      crianca_id?: string | null;
+      sentido?: SentidoViagem | null;
+      tipo: Exclude<TipoAviso, 'embarcou' | 'desembarcou' | 'chegou_escola'>;
+      mensagem: string;
+    },
+    silentOnPermissionError = false
+  ): Promise<Aviso | null> {
+    if (this.avisosPermissionDenied && silentOnPermissionError) {
+      return null;
+    }
+
     const insertData: Record<string, unknown> = {
       rota_id: payload.rota_id,
       crianca_id: payload.crianca_id ?? null,
@@ -1175,6 +1339,18 @@ export class VanKidsService {
       .single();
 
     if (error) {
+      if (error.code === '42501') {
+        this.avisosPermissionDenied = true;
+        console.warn(
+          'Sem permissão para inserir na tabela public.avisos (42501). Execute supabase/fix_grants.sql no SQL Editor do Supabase.'
+        );
+        if (silentOnPermissionError) {
+          return null;
+        }
+        throw new Error(
+          'Sem permissão para enviar avisos. Execute o script supabase/fix_grants.sql no SQL Editor do Supabase.'
+        );
+      }
       throw new Error(formatSupabaseError(error, 'Erro ao enviar aviso.'));
     }
     return (data as Aviso) ?? null;

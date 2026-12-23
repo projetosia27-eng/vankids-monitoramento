@@ -30,6 +30,12 @@ export function formatSupabaseError(error: unknown, fallback = 'Ocorreu um erro 
     return 'Muitas tentativas em sequência. Aguarde alguns instantes e tente novamente.';
   }
   if (code === '42501' || lower.includes('row-level security')) {
+    if (lower.includes('avisos')) {
+      console.warn(
+        'Sem permissão na tabela public.avisos (42501). Execute no SQL Editor do Supabase: GRANT SELECT, INSERT ON public.avisos TO authenticated;'
+      );
+      return 'Sem permissão na tabela avisos no Supabase. Execute no SQL Editor: GRANT SELECT, INSERT ON public.avisos TO authenticated;';
+    }
     console.error('Erro de permissão no Supabase (42501):', error);
     return 'Sem permissão para esta ação';
   }
@@ -65,6 +71,12 @@ export function formatRpcError(error: unknown, fallback = 'Não foi possível co
   const lower = message.toLowerCase();
 
   if (code === '42501') {
+    if (lower.includes('avisos')) {
+      console.warn(
+        'Sem permissão na tabela public.avisos (42501). Execute no SQL Editor do Supabase: GRANT SELECT, INSERT ON public.avisos TO authenticated;'
+      );
+      return 'Sem permissão na tabela avisos no Supabase. Execute no SQL Editor: GRANT SELECT, INSERT ON public.avisos TO authenticated;';
+    }
     console.error('Erro de permissão no Supabase (42501):', error);
     return 'Sem permissão para esta ação';
   }
@@ -143,4 +155,30 @@ export function calculateDistanceMeters(lat1: number, lng1: number, lat2: number
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) * Math.sin(dLng / 2);
   const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
   return R * c;
+}
+
+export function parseLongeDoLocalMeters(error: unknown): number | null {
+  if (!error) return null;
+  const raw =
+    typeof error === 'string'
+      ? error
+      : (error as { message?: string; details?: string }).message ||
+        (error as { details?: string }).details ||
+        '';
+  const trimmed = raw.trim();
+  const idx = trimmed.indexOf('LONGE_DO_LOCAL:');
+  if (idx === -1) return null;
+  const after = trimmed.slice(idx + 'LONGE_DO_LOCAL:'.length).trim();
+  const match = after.match(/^(\d+(?:[.,]\d+)?)/);
+  if (!match) return 0;
+  const parsed = Number(match[1].replace(',', '.'));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+export function formatDistancePtBr(meters: number): string {
+  if (!Number.isFinite(meters) || meters < 0) return '0 m';
+  if (meters < 1000) {
+    return `${Math.round(meters)} m`;
+  }
+  return `${(meters / 1000).toFixed(1).replace('.', ',')} km`;
 }

@@ -34,7 +34,7 @@ import {
               {{ title() }}
             </h3>
             <p class="text-xs text-slate-500 dark:text-slate-400">
-              Toque no mapa para posicionar o pino no local exato.
+              Toque no mapa ou arraste o marcador para confirmar o ponto exato.
             </p>
           </div>
           <button
@@ -78,7 +78,7 @@ import {
             class="btn-tactile min-h-[40px] px-3 rounded-xl bg-amber-50 dark:bg-slate-800 text-[#1E293B] dark:text-slate-100 font-bold flex items-center gap-1.5"
           >
             <mat-icon class="text-[16px]">my_location</mat-icon>
-            <span>{{ locating() ? 'Obtendo...' : 'Minha posição' }}</span>
+            <span>{{ locating() ? 'Obtendo localização...' : 'Usar minha localização atual' }}</span>
           </button>
         </div>
 
@@ -234,7 +234,15 @@ export class LocationPickerModalComponent implements AfterViewInit, OnDestroy {
     if (this.marker) {
       this.marker.setLatLng([roundedLat, roundedLng]);
     } else {
-      this.marker = L.marker([roundedLat, roundedLng], { icon }).addTo(this.map);
+      const marker = L.marker([roundedLat, roundedLng], { icon, draggable: true }).addTo(this.map);
+      marker.on('dragend', () => {
+        const pos = marker.getLatLng();
+        if (isValidCoord(pos.lat) && isValidCoord(pos.lng)) {
+          this.selectedLat.set(Number(pos.lat.toFixed(6)));
+          this.selectedLng.set(Number(pos.lng.toFixed(6)));
+        }
+      });
+      this.marker = marker;
     }
   }
 

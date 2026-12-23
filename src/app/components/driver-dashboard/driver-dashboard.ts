@@ -28,19 +28,28 @@ import {
 } from '../../models/vankids.models';
 import {
   calculateDistanceMeters,
+  formatDistancePtBr,
   formatSupabaseError,
   formatTimeShort,
   formatTimeWithSeconds,
   getInitials,
   getTodayDisplayDate,
   getTodayIsoDate,
+  parseLongeDoLocalMeters,
 } from '../../utils/error-messages';
 import {
   BATERIA_BAIXA,
   RAIO_AVISO_METROS,
+  RAIO_EMBARQUE_ENDERECO_METROS,
   RAIO_CONFIRMAR_ESCOLA_METROS,
   APP_VERSION,
 } from '../../constants/vankids.constants';
+import {
+  buildGoogleMapsUrl,
+  buildWazeUrl,
+  getEffectiveChildAddress,
+  ResolvedChildAddress,
+} from '../../utils/address-helpers';
 import {
   playSoundAndVibrate,
   stopAlarmAndSpeech,
@@ -128,6 +137,43 @@ interface NextStopStep {
           >
             <mat-icon class="text-[18px]">close</mat-icon>
           </button>
+        </div>
+      }
+
+      <!-- Sticky Test Mode Banner -->
+      @if (selectedRoute()?.ativa && selectedRoute()?.modo_teste) {
+        <div class="sticky top-14 z-30 rounded-[24px] bg-orange-500 text-white px-4 py-3 text-xs sm:text-sm font-extrabold flex items-center justify-center gap-2 shadow-md">
+          <mat-icon class="text-[20px] shrink-0">science</mat-icon>
+          <span>MODO TESTE: a localização não está sendo verificada</span>
+        </div>
+      }
+
+      <!-- Unmarked Locations Warning Banner -->
+      @if (selectedRoute()?.ativa && unmarkedLocationsWarning() > 0) {
+        <div class="rounded-[24px] bg-amber-100 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div class="flex items-start gap-2.5 text-sm font-bold text-amber-900 dark:text-amber-200">
+            <mat-icon class="text-[20px] shrink-0 mt-0.5 text-amber-600 dark:text-amber-400">location_off</mat-icon>
+            <span>
+              {{ unmarkedLocationsWarning() }} {{ unmarkedLocationsWarning() === 1 ? 'local sem marcação' : 'locais sem marcação' }}: a verificação de local não funciona para eles
+            </span>
+          </div>
+          <div class="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              (click)="irParaMarcarLocais()"
+              class="btn-tactile min-h-[40px] px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-xs whitespace-nowrap"
+            >
+              Marcar agora
+            </button>
+            <button
+              type="button"
+              (click)="unmarkedLocationsWarning.set(0)"
+              class="p-1.5 text-amber-700 dark:text-amber-300 hover:opacity-80"
+              aria-label="Fechar aviso"
+            >
+              <mat-icon class="text-[18px]">close</mat-icon>
+            </button>
+          </div>
         </div>
       }
 
@@ -762,60 +808,126 @@ interface NextStopStep {
                           <div class="space-y-2.5">
                             @for (v of group.ativos; track v.id) {
                               @let status = getStatusForChild(v.crianca_id);
+                              @let childAddr = getChildAddress(v);
+                              @let boardingCheck = getBoardingProximityCheck(v);
+                              @let canNav = canNavigateToChild(v, childAddr);
 
-                              <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 shadow-xs">
-                                <div class="flex items-center gap-3.5 min-w-0">
-                                  @if (v.criancas?.foto_url || v.criancas?.foto) {
-                                    <img
-                                      [src]="v.criancas?.foto_url || v.criancas?.foto"
-                                      [alt]="v.criancas?.nome || 'Criança'"
-                                      class="w-13 h-13 rounded-full object-cover border-2 border-[#FFC83D] shrink-0"
-                                      referrerpolicy="no-referrer"
-                                    />
-                                  } @else {
-                                    <div class="w-13 h-13 rounded-full bg-[#FFC83D] text-[#1E293B] font-display font-extrabold text-base flex items-center justify-center shrink-0">
-                                      {{ getInitials(v.criancas?.nome) }}
-                                    </div>
-                                  }
-
-                                  <div class="min-w-0">
-                                    <div class="flex flex-wrap items-center gap-1.5">
-                                      <span class="font-display font-bold text-base text-[#1E293B] dark:text-slate-50 truncate">
-                                        {{ v.criancas?.nome || 'Criança' }}
-                                      </span>
-                                      @if (v.servico === 'so_ida' || v.servico === 'so_volta') {
-                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                                          {{ formatServicoLabel(v.servico) }}
-                                        </span>
-                                      }
-                                    </div>
-                                    <div class="text-xs text-slate-500 dark:text-slate-400 truncate">
-                                      {{ v.paradas ? v.paradas.ordem + '. ' + v.paradas.nome : 'Parada não definida' }}
-                                      @if (v.paradas?.bairros?.nome) {
-                                        <span> · {{ v.paradas?.bairros?.nome }}</span>
-                                      }
-                                    </div>
-                                    @if (v.criancas?.bairros?.nome) {
-                                      <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                                        Bairro de casa: {{ v.criancas?.bairros?.nome }}
+                              <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 p-4 flex flex-col gap-3 shadow-xs">
+                                <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                                  <div class="flex items-start gap-3.5 min-w-0">
+                                    @if (v.criancas?.foto_url || v.criancas?.foto) {
+                                      <img
+                                        [src]="v.criancas?.foto_url || v.criancas?.foto"
+                                        [alt]="v.criancas?.nome || 'Criança'"
+                                        class="w-13 h-13 rounded-full object-cover border-2 border-[#FFC83D] shrink-0"
+                                        referrerpolicy="no-referrer"
+                                      />
+                                    } @else {
+                                      <div class="w-13 h-13 rounded-full bg-[#FFC83D] text-[#1E293B] font-display font-extrabold text-base flex items-center justify-center shrink-0">
+                                        {{ getInitials(v.criancas?.nome) }}
                                       </div>
                                     }
+
+                                    <div class="min-w-0 space-y-0.5">
+                                      <div class="flex flex-wrap items-center gap-1.5">
+                                        <span class="font-display font-bold text-base text-[#1E293B] dark:text-slate-50 truncate">
+                                          {{ v.criancas?.nome || 'Criança' }}
+                                        </span>
+                                        @if (v.servico === 'so_ida' || v.servico === 'so_volta') {
+                                          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                                            {{ formatServicoLabel(v.servico) }}
+                                          </span>
+                                        }
+                                        @if (activeSentido() === 'volta' && childAddr.isVoltaOverride) {
+                                          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                                            Endereço de volta
+                                          </span>
+                                        }
+                                        @let valBadge = getValidationBadgeLabel(v.crianca_id);
+                                        @if (valBadge === 'fora do local') {
+                                          <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-100 dark:bg-amber-950/60 text-amber-800 dark:text-amber-300">
+                                            fora do local
+                                          </span>
+                                        } @else if (valBadge === 'sem verificação') {
+                                          <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400">
+                                            sem verificação
+                                          </span>
+                                        }
+                                      </div>
+                                      <div class="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                        {{ v.paradas ? v.paradas.ordem + '. ' + v.paradas.nome : 'Parada não definida' }}
+                                        @if (v.paradas?.bairros?.nome) {
+                                          <span> · {{ v.paradas?.bairros?.nome }}</span>
+                                        }
+                                      </div>
+                                      @if (childAddr.hasAddress) {
+                                        <div class="text-xs text-[#1E293B] dark:text-slate-200 flex items-start gap-1 pt-0.5">
+                                          <mat-icon class="text-[15px] text-[#3B82F6] shrink-0 mt-0.5">
+                                            {{ childAddr.isVoltaOverride ? 'keyboard_return' : 'home' }}
+                                          </mat-icon>
+                                          <span class="break-words leading-snug">
+                                            {{ childAddr.formattedLine || 'Ponto residencial marcado no mapa' }}
+                                          </span>
+                                        </div>
+                                      } @else if (v.criancas?.bairros?.nome) {
+                                        <div class="text-[11px] text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                                          Bairro de casa: {{ v.criancas?.bairros?.nome }}
+                                        </div>
+                                      }
+                                    </div>
                                   </div>
+
+                                  @if (canNav) {
+                                    <button
+                                      type="button"
+                                      (click)="openNavigateModal(v, childAddr)"
+                                      class="btn-tactile self-start min-h-[42px] px-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/50 border border-[#3B82F6]/30 text-[#3B82F6] dark:text-blue-300 font-bold text-xs flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0"
+                                    >
+                                      <mat-icon class="text-[17px]">navigation</mat-icon>
+                                      <span>Navegar</span>
+                                    </button>
+                                  }
                                 </div>
+
+                                @if (!boardingCheck.allowed && status !== 'embarcou' && status !== 'chegou_escola' && status !== 'desembarcou') {
+                                  <div class="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200/80 dark:border-amber-900/50 text-xs text-amber-800 dark:text-amber-200">
+                                    <div class="flex items-center gap-1.5 min-w-0">
+                                      <mat-icon class="text-[16px] shrink-0">location_off</mat-icon>
+                                      <span class="font-semibold">
+                                        Você está longe do endereço do aluno
+                                        @if (boardingCheck.distanceText) {
+                                          <span class="font-bold"> ({{ boardingCheck.distanceText }})</span>
+                                        }
+                                      </span>
+                                    </div>
+                                    @if (boardingCheck.reason === 'sem_gps') {
+                                      <button
+                                        type="button"
+                                        (click)="refreshDriverGps()"
+                                        [disabled]="refreshingGps()"
+                                        class="text-[11px] font-extrabold text-[#3B82F6] hover:underline shrink-0 disabled:opacity-50"
+                                      >
+                                        {{ refreshingGps() ? 'Buscando GPS...' : 'Atualizar GPS' }}
+                                      </button>
+                                    }
+                                  </div>
+                                }
 
                                 <!-- Big Boarding / Arrival or Dropoff Buttons -->
                                 <div class="grid grid-cols-2 sm:flex items-center gap-2 shrink-0">
                                   <button
                                     type="button"
                                     (click)="registrarPresenca(v.crianca_id, 'embarcou')"
-                                    [disabled]="updatingChildId() === v.crianca_id"
-                                    class="btn-tactile min-h-[48px] px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-1.5 whitespace-nowrap"
+                                    [disabled]="updatingChildId() === v.crianca_id || (!boardingCheck.allowed && status !== 'embarcou')"
+                                    class="btn-tactile min-h-[48px] px-4 rounded-2xl font-bold text-sm flex items-center justify-center gap-1.5 whitespace-nowrap disabled:opacity-50 disabled:cursor-not-allowed"
                                     [class.bg-[#22C55E]]="status === 'embarcou'"
                                     [class.text-white]="status === 'embarcou'"
-                                    [class.bg-[#FFC83D]]="status === 'vai'"
-                                    [class.text-[#1E293B]]="status === 'vai'"
+                                    [class.bg-[#FFC83D]]="status === 'vai' && boardingCheck.allowed"
+                                    [class.text-[#1E293B]]="status === 'vai' && boardingCheck.allowed"
+                                    [class.bg-slate-200]="status === 'vai' && !boardingCheck.allowed"
+                                    [class.dark:bg-slate-800]="(status !== 'embarcou' && status !== 'vai') || !boardingCheck.allowed"
+                                    [class.text-slate-500]="status === 'vai' && !boardingCheck.allowed"
                                     [class.bg-slate-100]="status !== 'embarcou' && status !== 'vai'"
-                                    [class.dark:bg-slate-800]="status !== 'embarcou' && status !== 'vai'"
                                     [class.text-slate-600]="status !== 'embarcou' && status !== 'vai'"
                                   >
                                     <mat-icon class="text-[18px]">login</mat-icon>
@@ -1110,6 +1222,35 @@ interface NextStopStep {
                                 class="inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform"
                                 [class.translate-x-6]="r.visivel_na_busca"
                                 [class.translate-x-1]="!r.visivel_na_busca"
+                              ></span>
+                            </button>
+                          </div>
+
+                          <div class="rounded-2xl bg-white/80 dark:bg-slate-900/60 border border-amber-200/50 dark:border-slate-700/70 p-3 flex items-start justify-between gap-3">
+                            <div class="space-y-0.5 min-w-0">
+                              <div class="text-xs font-bold text-[#1E293B] dark:text-slate-100">
+                                Modo teste (sem verificação de local)
+                              </div>
+                              <p class="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                                Use só para testes. Desligue antes de usar com alunos reais.
+                              </p>
+                            </div>
+                            <button
+                              type="button"
+                              role="switch"
+                              [attr.aria-checked]="Boolean(r.modo_teste)"
+                              [attr.aria-label]="'Modo teste para ' + r.nome"
+                              [disabled]="togglingModoTesteRotaId() === r.id"
+                              (click)="toggleModoTeste(r)"
+                              class="relative inline-flex h-7 w-12 shrink-0 items-center rounded-full transition-colors focus:outline-none focus:ring-2 focus:ring-orange-400/50 disabled:opacity-60 mt-0.5"
+                              [class.bg-orange-500]="r.modo_teste"
+                              [class.bg-slate-300]="!r.modo_teste"
+                              [class.dark:bg-slate-600]="!r.modo_teste"
+                            >
+                              <span
+                                class="inline-block h-5 w-5 rounded-full bg-white shadow-sm transition-transform"
+                                [class.translate-x-6]="r.modo_teste"
+                                [class.translate-x-1]="!r.modo_teste"
                               ></span>
                             </button>
                           </div>
@@ -1663,6 +1804,75 @@ interface NextStopStep {
         </div>
       }
 
+      <!-- Batch Confirmation Modal ("Confirmar todos?") -->
+      @if (confirmBatchModal(); as batch) {
+        <div class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 max-w-sm w-full p-6 space-y-4 shadow-xl animate-view-enter">
+            <div class="flex items-center gap-2.5 text-[#1E293B] dark:text-slate-50">
+              <mat-icon class="text-[24px] text-[#FFC83D]">checklist</mat-icon>
+              <h3 class="font-display text-lg font-extrabold">{{ batch.title }}</h3>
+            </div>
+            <p class="text-sm text-slate-600 dark:text-slate-300">
+              {{ batch.subtitle }}
+            </p>
+            <div class="grid grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                (click)="confirmBatchModal.set(null)"
+                class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-100 font-bold text-sm"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                [disabled]="bulkUpdating()"
+                (click)="executarConfirmacaoEmLote()"
+                class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-[#22C55E] hover:bg-green-600 disabled:opacity-60 text-white font-extrabold text-sm"
+              >
+                {{ bulkUpdating() ? 'Confirmando...' : 'Confirmar todos' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
+      <!-- Far From Location Manual Override Modal -->
+      @if (farFromLocationModal(); as far) {
+        <div class="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 max-w-md w-full p-6 space-y-4 shadow-xl animate-view-enter">
+            <div class="flex items-start gap-3">
+              <mat-icon class="text-[26px] text-orange-500 shrink-0 mt-0.5">wrong_location</mat-icon>
+              <div class="space-y-1">
+                <h3 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50">
+                  Distância do local
+                </h3>
+                <p class="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                  A van está a <strong class="text-[#1E293B] dark:text-white">{{ far.distanceText }}</strong> do local de <strong class="text-[#1E293B] dark:text-white">{{ far.targetName }}</strong>. Confirmar mesmo assim?
+                </p>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+              <button
+                type="button"
+                [disabled]="confirmingManualFar()"
+                (click)="cancelarLongeDoLocal()"
+                class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-slate-100 dark:bg-slate-800 text-[#1E293B] dark:text-slate-100 font-bold text-sm"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                [disabled]="confirmingManualFar()"
+                (click)="confirmarLongeDoLocal()"
+                class="btn-tactile min-h-[48px] px-4 rounded-2xl bg-orange-500 hover:bg-orange-600 disabled:opacity-60 text-white font-extrabold text-sm"
+              >
+                {{ confirmingManualFar() ? 'Confirmando...' : 'Confirmar mesmo assim' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      }
+
       <!-- Leaflet Map Location Picker Modal -->
       @if (mapPickerTarget(); as target) {
         <app-location-picker-modal
@@ -1672,6 +1882,55 @@ interface NextStopStep {
           (locationPicked)="onLocationPicked($event)"
           (cancelled)="mapPickerTarget.set(null)"
         />
+      }
+
+      <!-- Navigation Chooser Modal (Google Maps / Waze — external links, no paid API) -->
+      @if (navigateTarget(); as nav) {
+        <div class="fixed inset-0 z-[60] bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div class="bg-white dark:bg-slate-900 rounded-[24px] border border-amber-200/70 dark:border-slate-800 max-w-sm w-full p-5 space-y-4 shadow-xl animate-view-enter">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0">
+                <h3 class="font-display text-lg font-extrabold text-[#1E293B] dark:text-slate-50 truncate">
+                  Navegar até {{ nav.studentName }}
+                </h3>
+                <p class="text-xs text-slate-500 dark:text-slate-400 break-words mt-0.5">
+                  {{ nav.addressLabel }}
+                </p>
+              </div>
+              <button
+                type="button"
+                (click)="navigateTarget.set(null)"
+                class="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 shrink-0"
+                aria-label="Fechar"
+              >
+                <mat-icon>close</mat-icon>
+              </button>
+            </div>
+
+            <div class="grid grid-cols-1 gap-2.5">
+              <a
+                [href]="nav.googleMapsUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                (click)="navigateTarget.set(null)"
+                class="btn-tactile min-h-[50px] px-4 rounded-2xl bg-[#3B82F6] hover:bg-blue-600 text-white font-extrabold text-sm flex items-center justify-center gap-2"
+              >
+                <mat-icon class="text-[20px]">map</mat-icon>
+                <span>Abrir no Google Maps</span>
+              </a>
+              <a
+                [href]="nav.wazeUrl"
+                target="_blank"
+                rel="noopener noreferrer"
+                (click)="navigateTarget.set(null)"
+                class="btn-tactile min-h-[50px] px-4 rounded-2xl bg-[#06B6D4] hover:bg-cyan-600 text-white font-extrabold text-sm flex items-center justify-center gap-2"
+              >
+                <mat-icon class="text-[20px]">navigation</mat-icon>
+                <span>Abrir no Waze</span>
+              </a>
+            </div>
+          </div>
+        </div>
       }
 
       <!-- Mobile 4-Tab Bottom Navigation Bar -->
@@ -1786,12 +2045,42 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
 
   public togglingRota = signal<boolean>(false);
   public togglingVisibilityRotaId = signal<string | null>(null);
+  public togglingModoTesteRotaId = signal<string | null>(null);
+  public unmarkedLocationsWarning = signal<number>(0);
+  public confirmBatchModal = signal<{
+    action: 'todos_embarcaram' | 'todos_escola' | 'todos_casa';
+    count: number;
+    title: string;
+    subtitle: string;
+  } | null>(null);
+  public farFromLocationModal = signal<{
+    distanceText: string;
+    targetName: string;
+    rotaId: string;
+    sentido: SentidoViagem;
+    status: StatusPresenca;
+    childIds: string[];
+    explicitSchoolName?: string;
+    finalizeAfter: boolean;
+    clearAlarm: boolean;
+    clearNearbySchool: boolean;
+    confettiOnSuccess: boolean;
+    successToast?: string;
+  } | null>(null);
+  public confirmingManualFar = signal<boolean>(false);
   public markingArrival = signal<boolean>(false);
   public bulkUpdating = signal<boolean>(false);
   public confirmingSchoolId = signal<string | null>(null);
   public updatingChildId = signal<string | null>(null);
   public respondingVinculoId = signal<string | null>(null);
   public loadingHistory = signal<boolean>(false);
+  public refreshingGps = signal<boolean>(false);
+  public navigateTarget = signal<{
+    studentName: string;
+    addressLabel: string;
+    googleMapsUrl: string;
+    wazeUrl: string;
+  } | null>(null);
 
   public lowBatteryAlert = signal<boolean>(false);
   public pendingGpsCount = signal<number>(0);
@@ -1921,7 +2210,7 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
         return null;
       }
       const d = calculateDistanceMeters(pos.lat, pos.lng, tLat, tLng);
-      return d >= 1000 ? `${(d / 1000).toFixed(1)} km` : `${Math.round(d)} m`;
+      return formatDistancePtBr(d);
     };
 
     if (sentido === 'ida') {
@@ -2335,19 +2624,232 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
       targetStatus = sentido === 'ida' ? 'embarcou' : 'desembarcou';
     }
     stopAlarmAndSpeech();
-    await this.aplicarStatusEmGrupo(alarm.childIds, targetStatus);
-    this.activeAlarmCard.set(null);
+    await this.aplicarStatusEmGrupo(alarm.childIds, targetStatus, {
+      confirmadoManual: false,
+      explicitSchoolName: alarm.escolaNome,
+      clearAlarm: true,
+      confettiOnSuccess:
+        targetStatus === 'chegou_escola' || (targetStatus === 'desembarcou' && sentido === 'volta'),
+    });
   }
 
   async executarProximoPasso(): Promise<void> {
     const step = this.nextStopStep();
     if (step.done || step.childIds.length === 0) return;
-    await this.aplicarStatusEmGrupo(step.childIds, step.targetStatus);
+    await this.aplicarStatusEmGrupo(step.childIds, step.targetStatus, {
+      confirmadoManual: false,
+      explicitSchoolName: step.escolaNome,
+      confettiOnSuccess:
+        step.targetStatus === 'chegou_escola' ||
+        (step.targetStatus === 'desembarcou' && this.activeSentido() === 'volta'),
+    });
+  }
+
+  private isSchoolLeg(status: StatusPresenca, sentido: SentidoViagem): boolean {
+    return (
+      (sentido === 'ida' && (status === 'chegou_escola' || status === 'desembarcou')) ||
+      (sentido === 'volta' && status === 'embarcou')
+    );
+  }
+
+  private getTargetNameForConfirmation(
+    childIds: string[],
+    status: StatusPresenca,
+    sentido: SentidoViagem,
+    explicitSchoolName?: string
+  ): string {
+    if (this.isSchoolLeg(status, sentido)) {
+      if (explicitSchoolName?.trim()) return explicitSchoolName.trim();
+      const firstId = childIds[0];
+      if (firstId) {
+        const v = this.vinculosRota().find((item) => item.crianca_id === firstId);
+        const escName = v?.criancas?.escolas?.nome?.trim();
+        if (escName) return escName;
+      }
+      return 'escola';
+    }
+
+    if (childIds.length === 1) {
+      const v = this.vinculosRota().find((item) => item.crianca_id === childIds[0]);
+      return v?.criancas?.nome?.trim() || 'aluno';
+    }
+
+    const first = this.vinculosRota().find((item) => item.crianca_id === childIds[0]);
+    if (first?.paradas?.nome) {
+      const sameStop = childIds.every((id) => {
+        const item = this.vinculosRota().find((v) => v.crianca_id === id);
+        return item?.parada_id === first.parada_id;
+      });
+      if (sameStop) return first.paradas.nome;
+    }
+
+    return `${childIds.length} alunos`;
+  }
+
+  private async executarConfirmacaoPresencas(options: {
+    rotaId: string;
+    sentido: SentidoViagem;
+    status: StatusPresenca;
+    childIds: string[];
+    confirmadoManual: boolean;
+    explicitSchoolName?: string;
+    finalizeAfter?: boolean;
+    clearAlarm?: boolean;
+    clearNearbySchool?: boolean;
+    confettiOnSuccess?: boolean;
+    successToast?: string;
+  }): Promise<boolean> {
+    if (options.childIds.length === 0) {
+      if (options.clearAlarm) this.activeAlarmCard.set(null);
+      if (options.clearNearbySchool) this.nearbyConfirmSchool.set(null);
+      if (options.finalizeAfter) {
+        this.showFinishGuardModal.set(false);
+        await this.finalizarViagem();
+      }
+      return true;
+    }
+
+    const results = await Promise.allSettled(
+      options.childIds.map((criancaId) =>
+        this.vanKids.upsertPresenca({
+          crianca_id: criancaId,
+          rota_id: options.rotaId,
+          sentido: options.sentido,
+          status: options.status,
+          data: this.todayIso,
+          confirmado_manual: options.confirmadoManual,
+        })
+      )
+    );
+
+    const savedRows: Presenca[] = [];
+    const farChildIds: string[] = [];
+    let maxFarMeters = 0;
+    let firstOtherError: unknown = null;
+
+    for (let i = 0; i < results.length; i++) {
+      const res = results[i];
+      if (res.status === 'fulfilled') {
+        savedRows.push(res.value);
+      } else {
+        const meters = parseLongeDoLocalMeters(res.reason);
+        if (meters !== null && !options.confirmadoManual) {
+          farChildIds.push(options.childIds[i]);
+          if (meters > maxFarMeters) maxFarMeters = meters;
+        } else if (!firstOtherError) {
+          firstOtherError = res.reason;
+        }
+      }
+    }
+
+    if (savedRows.length > 0) {
+      this.presencasHoje.update((list) => {
+        const copy = [...list];
+        for (const saved of savedRows) {
+          const idx = copy.findIndex(
+            (p) =>
+              p.crianca_id === saved.crianca_id &&
+              (p.sentido ?? 'ida') === (saved.sentido ?? options.sentido)
+          );
+          if (idx >= 0) {
+            copy[idx] = { ...copy[idx], ...saved };
+          } else {
+            copy.push(saved);
+          }
+        }
+        return copy;
+      });
+    }
+
+    if (farChildIds.length > 0) {
+      this.farFromLocationModal.set({
+        distanceText: formatDistancePtBr(maxFarMeters),
+        targetName: this.getTargetNameForConfirmation(
+          farChildIds,
+          options.status,
+          options.sentido,
+          options.explicitSchoolName
+        ),
+        rotaId: options.rotaId,
+        sentido: options.sentido,
+        status: options.status,
+        childIds: farChildIds,
+        explicitSchoolName: options.explicitSchoolName,
+        finalizeAfter: Boolean(options.finalizeAfter),
+        clearAlarm: Boolean(options.clearAlarm),
+        clearNearbySchool: Boolean(options.clearNearbySchool),
+        confettiOnSuccess: Boolean(options.confettiOnSuccess),
+        successToast: options.successToast,
+      });
+      return false;
+    }
+
+    if (firstOtherError) {
+      this.errorMsg.set(formatSupabaseError(firstOtherError));
+      return false;
+    }
+
+    if (options.clearAlarm) this.activeAlarmCard.set(null);
+    if (options.clearNearbySchool) this.nearbyConfirmSchool.set(null);
+    if (options.confettiOnSuccess) this.triggerConfetti();
+
+    if (options.successToast) {
+      this.showToast(options.successToast);
+    } else if (options.childIds.length === 1) {
+      this.showToast(`${this.formatStatusLabel(options.status, options.sentido)}!`);
+    } else {
+      this.showToast(
+        `${options.childIds.length} alunos atualizados: ${this.formatStatusLabel(options.status, options.sentido)}`
+      );
+    }
+
+    if (options.finalizeAfter) {
+      this.showFinishGuardModal.set(false);
+      await this.finalizarViagem();
+    }
+
+    return true;
+  }
+
+  cancelarLongeDoLocal(): void {
+    this.farFromLocationModal.set(null);
+  }
+
+  async confirmarLongeDoLocal(): Promise<void> {
+    const modal = this.farFromLocationModal();
+    if (!modal) return;
+    this.confirmingManualFar.set(true);
+    this.errorMsg.set(null);
+    try {
+      await this.executarConfirmacaoPresencas({
+        rotaId: modal.rotaId,
+        sentido: modal.sentido,
+        status: modal.status,
+        childIds: modal.childIds,
+        confirmadoManual: true,
+        explicitSchoolName: modal.explicitSchoolName,
+        finalizeAfter: modal.finalizeAfter,
+        clearAlarm: modal.clearAlarm,
+        clearNearbySchool: modal.clearNearbySchool,
+        confettiOnSuccess: modal.confettiOnSuccess,
+        successToast: modal.successToast,
+      });
+      this.farFromLocationModal.set(null);
+    } finally {
+      this.confirmingManualFar.set(false);
+    }
   }
 
   private async aplicarStatusEmGrupo(
     childIds: string[],
-    status: StatusPresenca
+    status: StatusPresenca,
+    opts?: {
+      confirmadoManual?: boolean;
+      explicitSchoolName?: string;
+      clearAlarm?: boolean;
+      confettiOnSuccess?: boolean;
+      successToast?: string;
+    }
   ): Promise<void> {
     const rotaId = this.selectedRouteId();
     const sentido = this.activeSentido();
@@ -2356,31 +2858,19 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     this.bulkUpdating.set(true);
     this.errorMsg.set(null);
     try {
-      if (status === 'chegou_escola' && sentido === 'ida') {
-        await this.vanKids.registrarChegadaNaEscola(rotaId, childIds, 'ida');
-      } else {
-        await Promise.all(
-          childIds.map((criancaId) =>
-            this.vanKids.upsertPresenca({
-              crianca_id: criancaId,
-              rota_id: rotaId,
-              sentido,
-              status,
-              data: this.todayIso,
-            })
-          )
-        );
-      }
-      const updated = await this.vanKids.getPresencasRotaPorData(rotaId, this.todayIso, sentido);
-      this.presencasHoje.set(updated);
-      if (status === 'chegou_escola' || (status === 'desembarcou' && sentido === 'volta')) {
-        this.triggerConfetti();
-      }
-      this.showToast(
-        `${childIds.length} ${childIds.length === 1 ? 'aluno atualizado' : 'alunos atualizados'}: ${this.formatStatusLabel(status, sentido)}`
-      );
-    } catch (err) {
-      this.errorMsg.set(formatSupabaseError(err));
+      await this.executarConfirmacaoPresencas({
+        rotaId,
+        sentido,
+        status,
+        childIds,
+        confirmadoManual: opts?.confirmadoManual === true,
+        explicitSchoolName: opts?.explicitSchoolName,
+        clearAlarm: opts?.clearAlarm,
+        confettiOnSuccess:
+          opts?.confettiOnSuccess ??
+          (status === 'chegou_escola' || (status === 'desembarcou' && sentido === 'volta')),
+        successToast: opts?.successToast,
+      });
     } finally {
       this.bulkUpdating.set(false);
     }
@@ -2401,12 +2891,24 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     }
   }
 
-  getStatusForChild(criancaId: string): StatusPresenca {
+  getPresencaForChild(criancaId: string): Presenca | null {
     const sentido = this.activeSentido();
-    const found = this.presencasHoje().find(
-      (p) => p.crianca_id === criancaId && (p.sentido ?? 'ida') === sentido
+    return (
+      this.presencasHoje().find(
+        (p) => p.crianca_id === criancaId && (p.sentido ?? 'ida') === sentido
+      ) ?? null
     );
-    return found?.status ?? 'vai';
+  }
+
+  getValidationBadgeLabel(criancaId: string): 'fora do local' | 'sem verificação' | null {
+    const val = this.getPresencaForChild(criancaId)?.validacao;
+    if (val === 'manual_longe') return 'fora do local';
+    if (val === 'sem_gps' || val === 'sem_referencia') return 'sem verificação';
+    return null;
+  }
+
+  getStatusForChild(criancaId: string): StatusPresenca {
+    return this.getPresencaForChild(criancaId)?.status ?? 'vai';
   }
 
   private subscribePresencas(rotaId?: string): void {
@@ -2507,6 +3009,7 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
   async onSelectRoute(): Promise<void> {
     const rotaId = this.selectedRouteControl.value;
     this.selectedRouteId.set(rotaId);
+    this.unmarkedLocationsWarning.set(0);
     this.stopGpsWatch();
 
     if (!rotaId) {
@@ -2574,33 +3077,38 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     const sentido = this.activeSentido();
 
     this.togglingRota.set(true);
+    this.errorMsg.set(null);
     try {
       const pendingIds = this.unconfirmedStudents().map((v) => v.crianca_id);
-      if (pendingIds.length > 0) {
-        if (sentido === 'volta') {
-          await Promise.all(
-            pendingIds.map((criancaId) =>
-              this.vanKids.upsertPresenca({
-                crianca_id: criancaId,
-                rota_id: rotaId,
-                sentido: 'volta',
-                status: 'desembarcou',
-                data: this.todayIso,
-              })
-            )
-          );
-        } else {
-          await this.vanKids.registrarChegadaNaEscola(rotaId, pendingIds, 'ida');
-        }
-        const updated = await this.vanKids.getPresencasRotaPorData(rotaId, this.todayIso, sentido);
-        this.presencasHoje.set(updated);
+      if (pendingIds.length === 0) {
+        this.showFinishGuardModal.set(false);
+        await this.finalizarViagem();
+        return;
       }
-      this.showFinishGuardModal.set(false);
-      await this.finalizarViagem();
+
+      const targetStatus: StatusPresenca = sentido === 'volta' ? 'desembarcou' : 'chegou_escola';
+      await this.executarConfirmacaoPresencas({
+        rotaId,
+        sentido,
+        status: targetStatus,
+        childIds: pendingIds,
+        confirmadoManual: false,
+        finalizeAfter: true,
+      });
     } catch (err) {
       this.errorMsg.set(formatSupabaseError(err));
+    } finally {
       this.togglingRota.set(false);
     }
+  }
+
+  irParaMarcarLocais(): void {
+    const rotaId = this.selectedRouteId();
+    if (rotaId) {
+      this.paradaRotaFilterControl.setValue(rotaId);
+      void this.loadParadas(rotaId);
+    }
+    this.switchTab('rota');
   }
 
   async iniciarViagem(sentido: SentidoViagem): Promise<void> {
@@ -2631,18 +3139,37 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
         )
       );
 
+      // Count unmarked schools and student stops without blocking trip start
+      const rota = this.rotas().find((r) => r.id === rotaId);
+      const escolasSemLocal = rota
+        ? this.getRotaEscolasOrdered(rota).filter((e) => !e.hasLocation).length
+        : 0;
+      const alunosSemLocal = this.vinculosRota().filter(
+        (v) =>
+          v.status === 'aprovado' &&
+          this.usaSentido(v.servico, sentido) &&
+          (v.paradas?.lat === null ||
+            v.paradas?.lat === undefined ||
+            v.paradas?.lng === null ||
+            v.paradas?.lng === undefined)
+      ).length;
+      this.unmarkedLocationsWarning.set(escolasSemLocal + alunosSemLocal);
+
       const presencas = await this.vanKids.getPresencasRotaPorData(rotaId, this.todayIso, sentido);
       this.presencasHoje.set(presencas);
       await this.preloadSentAvisos(rotaId, sentido);
 
       void this.vanKids
-        .criarAviso({
-          rota_id: rotaId,
-          crianca_id: null,
-          sentido,
-          tipo: 'rota_iniciada',
-          mensagem: `A rota ${updated.nome} iniciou a viagem de ${sentido === 'volta' ? 'volta (escola → casa)' : 'ida (casa → escola)'}.`,
-        })
+        .criarAviso(
+          {
+            rota_id: rotaId,
+            crianca_id: null,
+            sentido,
+            tipo: 'rota_iniciada',
+            mensagem: `A rota ${updated.nome} iniciou a viagem de ${sentido === 'volta' ? 'volta (escola → casa)' : 'ida (casa → escola)'}.`,
+          },
+          true
+        )
         .catch(() => undefined);
 
       this.requestWakeLock();
@@ -2674,18 +3201,22 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
       stopAlarmAndSpeech();
       this.activeAlarmCard.set(null);
       this.nearbyConfirmSchool.set(null);
+      this.unmarkedLocationsWarning.set(0);
       this.gpsPausedAt = null;
       this.gpsPausedBanner.set(null);
       this.triggeredAlarmKeys.clear();
 
       void this.vanKids
-        .criarAviso({
-          rota_id: rotaId,
-          crianca_id: null,
-          sentido: sentidoAnterior,
-          tipo: 'rota_finalizada',
-          mensagem: `A viagem de ${sentidoAnterior} da rota ${updated.nome} foi finalizada.`,
-        })
+        .criarAviso(
+          {
+            rota_id: rotaId,
+            crianca_id: null,
+            sentido: sentidoAnterior,
+            tipo: 'rota_finalizada',
+            mensagem: `A viagem de ${sentidoAnterior} da rota ${updated.nome} foi finalizada.`,
+          },
+          true
+        )
         .catch(() => undefined);
 
       this.showToast(`Viagem de ${sentidoAnterior.toUpperCase()} finalizada.`);
@@ -2952,38 +3483,138 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     }
   }
 
+  getChildAddress(v: Vinculo): ResolvedChildAddress {
+    return getEffectiveChildAddress(v.criancas, this.activeSentido());
+  }
+
+  canNavigateToChild(v: Vinculo, addr: ResolvedChildAddress): boolean {
+    if (addr.hasAddress || addr.hasCoords) return true;
+    return (
+      v.paradas?.lat !== null &&
+      v.paradas?.lat !== undefined &&
+      v.paradas?.lng !== null &&
+      v.paradas?.lng !== undefined
+    );
+  }
+
+  openNavigateModal(v: Vinculo, addr: ResolvedChildAddress): void {
+    const lat = addr.hasCoords ? addr.lat : v.paradas?.lat ?? null;
+    const lng = addr.hasCoords ? addr.lng : v.paradas?.lng ?? null;
+    const navInput = {
+      lat,
+      lng,
+      rua: addr.rua,
+      numero: addr.numero,
+      bairro: addr.bairro || v.paradas?.bairros?.nome || '',
+    };
+    const label =
+      addr.formattedLine ||
+      v.paradas?.nome ||
+      (lat !== null && lng !== null ? `${lat.toFixed(5)}, ${lng.toFixed(5)}` : 'Endereço do aluno');
+    this.navigateTarget.set({
+      studentName: v.criancas?.nome || 'Aluno',
+      addressLabel: label,
+      googleMapsUrl: buildGoogleMapsUrl(navInput),
+      wazeUrl: buildWazeUrl(navInput),
+    });
+  }
+
+  getBoardingProximityCheck(v: Vinculo): {
+    allowed: boolean;
+    reason: 'ok' | 'sem_referencia' | 'sem_gps' | 'longe';
+    distanceText: string | null;
+  } {
+    const sentido = this.activeSentido();
+    const pos = this.driverCurrentPos();
+    let targetLat: number | null = null;
+    let targetLng: number | null = null;
+
+    if (sentido === 'ida') {
+      const addr = getEffectiveChildAddress(v.criancas, 'ida');
+      targetLat = addr.hasCoords ? addr.lat : v.paradas?.lat ?? null;
+      targetLng = addr.hasCoords ? addr.lng : v.paradas?.lng ?? null;
+    } else {
+      const rota = this.selectedRoute();
+      const schools = rota ? this.getRotaEscolasOrdered(rota) : [];
+      const esc = schools.find((s) => s.id === v.criancas?.escola_id);
+      if (esc && esc.lat !== null && esc.lat !== undefined && esc.lng !== null && esc.lng !== undefined) {
+        targetLat = esc.lat;
+        targetLng = esc.lng;
+      }
+    }
+
+    if (targetLat === null || targetLng === null) {
+      return { allowed: true, reason: 'sem_referencia', distanceText: null };
+    }
+
+    if (!pos) {
+      return { allowed: false, reason: 'sem_gps', distanceText: null };
+    }
+
+    const dist = calculateDistanceMeters(pos.lat, pos.lng, targetLat, targetLng);
+    if (dist <= RAIO_EMBARQUE_ENDERECO_METROS) {
+      return { allowed: true, reason: 'ok', distanceText: formatDistancePtBr(dist) };
+    }
+
+    return { allowed: false, reason: 'longe', distanceText: formatDistancePtBr(dist) };
+  }
+
+  refreshDriverGps(): void {
+    if (!isPlatformBrowser(this.platformId) || !('geolocation' in navigator)) {
+      this.errorMsg.set('Geolocalização não disponível neste navegador.');
+      return;
+    }
+    this.refreshingGps.set(true);
+    navigator.geolocation.getCurrentPosition(
+      (geoPos) => {
+        this.driverCurrentPos.set({
+          rota_id: this.selectedRouteId() || '',
+          lat: geoPos.coords.latitude,
+          lng: geoPos.coords.longitude,
+          criado_em: new Date().toISOString(),
+        });
+        this.refreshingGps.set(false);
+        this.showToast('Localização atualizada.');
+      },
+      () => {
+        this.refreshingGps.set(false);
+        this.errorMsg.set('Não foi possível obter sua localização agora.');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  }
+
   async registrarPresenca(criancaId: string, status: StatusPresenca): Promise<void> {
     const rotaId = this.selectedRouteId();
     if (!rotaId) return;
     const sentido = this.activeSentido();
 
+    if (status === 'embarcou') {
+      const vinculo = this.vinculosRota().find((v) => v.crianca_id === criancaId);
+      if (vinculo) {
+        const check = this.getBoardingProximityCheck(vinculo);
+        if (!check.allowed) {
+          this.errorMsg.set(
+            check.distanceText
+              ? `Você está longe do endereço do aluno (${check.distanceText}).`
+              : 'Você está longe do endereço do aluno.'
+          );
+          return;
+        }
+      }
+    }
+
     this.updatingChildId.set(criancaId);
     this.errorMsg.set(null);
 
     try {
-      const saved = await this.vanKids.upsertPresenca({
-        crianca_id: criancaId,
-        rota_id: rotaId,
+      await this.executarConfirmacaoPresencas({
+        rotaId,
         sentido,
         status,
-        data: this.todayIso,
+        childIds: [criancaId],
+        confirmadoManual: false,
       });
-
-      this.presencasHoje.update((list) => {
-        const idx = list.findIndex(
-          (p) => p.crianca_id === criancaId && (p.sentido ?? 'ida') === sentido
-        );
-        if (idx >= 0) {
-          const copy = [...list];
-          copy[idx] = { ...copy[idx], ...saved };
-          return copy;
-        }
-        return [...list, saved];
-      });
-
-      this.showToast(`${this.formatStatusLabel(status, sentido)}!`);
-    } catch (err) {
-      this.errorMsg.set(formatSupabaseError(err));
     } finally {
       this.updatingChildId.set(null);
     }
@@ -3039,13 +3670,16 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
           if (!this.sentAvisoKeys.has(avisoKey)) {
             this.sentAvisoKeys.add(avisoKey);
             void this.vanKids
-              .criarAviso({
-                rota_id: rotaId,
-                crianca_id: null,
-                sentido,
-                tipo: 'van_chegando_escola',
-                mensagem: `A van está chegando na escola ${esc.nome}.`,
-              })
+              .criarAviso(
+                {
+                  rota_id: rotaId,
+                  crianca_id: null,
+                  sentido,
+                  tipo: 'van_chegando_escola',
+                  mensagem: `A van está chegando na escola ${esc.nome}.`,
+                },
+                true
+              )
               .catch(() => {
                 this.sentAvisoKeys.delete(avisoKey);
               });
@@ -3065,14 +3699,15 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
 
     this.nearbyConfirmSchool.set(schoolToConfirm);
 
-    // 2. Van próxima da casa/parada do aluno (agrupada por parada)
+    // 2. Van próxima da casa/endereço de entrega ou parada do aluno (agrupada por parada/aluno)
     const stopsMap = new Map<
       string,
       { paradaId: string; nome: string; lat: number; lng: number; students: Vinculo[] }
     >();
     for (const v of ativos) {
-      const pLat = v.paradas?.lat;
-      const pLng = v.paradas?.lng;
+      const childAddr = getEffectiveChildAddress(v.criancas, sentido);
+      const pLat = childAddr.hasCoords ? childAddr.lat : v.paradas?.lat ?? null;
+      const pLng = childAddr.hasCoords ? childAddr.lng : v.paradas?.lng ?? null;
       if (pLat === null || pLat === undefined || pLng === null || pLng === undefined) continue;
       const st = this.getStatusForChild(v.crianca_id);
       const isRelevant = sentido === 'ida' ? st === 'vai' : st === 'embarcou';
@@ -3080,12 +3715,12 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
 
       const dist = calculateDistanceMeters(lat, lng, pLat, pLng);
       if (dist < RAIO_AVISO_METROS) {
-        const pId = v.parada_id || v.crianca_id;
+        const pId = childAddr.hasCoords ? `addr:${v.crianca_id}` : v.parada_id || v.crianca_id;
         let entry = stopsMap.get(pId);
         if (!entry) {
           entry = {
             paradaId: pId,
-            nome: v.paradas?.nome || 'Parada',
+            nome: childAddr.shortLine || v.paradas?.nome || 'Parada',
             lat: pLat,
             lng: pLng,
             students: [],
@@ -3098,16 +3733,19 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
         if (!this.sentAvisoKeys.has(avisoKey)) {
           this.sentAvisoKeys.add(avisoKey);
           void this.vanKids
-            .criarAviso({
-              rota_id: rotaId,
-              crianca_id: v.crianca_id,
-              sentido,
-              tipo: 'van_proxima_casa',
-              mensagem:
-                sentido === 'volta'
-                  ? `A van está a ${RAIO_AVISO_METROS} m da sua casa para entregar ${v.criancas?.nome || 'seu filho'}.`
-                  : `A van está a ${RAIO_AVISO_METROS} m da sua casa.`,
-            })
+            .criarAviso(
+              {
+                rota_id: rotaId,
+                crianca_id: v.crianca_id,
+                sentido,
+                tipo: 'van_proxima_casa',
+                mensagem:
+                  sentido === 'volta'
+                    ? `A van está chegando para entregar ${v.criancas?.nome || 'seu filho'}.`
+                    : 'A van está chegando.',
+              },
+              true
+            )
             .catch(() => {
               this.sentAvisoKeys.delete(avisoKey);
             });
@@ -3159,61 +3797,43 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
       .map((v) => v.crianca_id);
 
     this.confirmingSchoolId.set(escolaId);
+    this.errorMsg.set(null);
     try {
-      if (targetIds.length > 0) {
-        await this.vanKids.registrarChegadaNaEscola(rotaId, targetIds, 'ida');
-        const updated = await this.vanKids.getPresencasRotaPorData(rotaId, this.todayIso, 'ida');
-        this.presencasHoje.set(updated);
-      }
-      this.nearbyConfirmSchool.set(null);
-      this.triggerConfetti();
-      this.showToast(`Chegada na escola ${escolaNome} confirmada!`);
-    } catch (err) {
-      this.errorMsg.set(formatSupabaseError(err));
+      await this.executarConfirmacaoPresencas({
+        rotaId,
+        sentido: 'ida',
+        status: 'chegou_escola',
+        childIds: targetIds,
+        confirmadoManual: false,
+        explicitSchoolName: escolaNome,
+        clearNearbySchool: true,
+        confettiOnSuccess: true,
+        successToast: `Chegada na escola ${escolaNome} confirmada!`,
+      });
     } finally {
       this.confirmingSchoolId.set(null);
     }
   }
 
-  async marcarTodosEmbarcaram(): Promise<void> {
+  marcarTodosEmbarcaram(): void {
     const rotaId = this.selectedRouteId();
     if (!rotaId) return;
-    const sentido = this.activeSentido();
 
-    const targets = this.activeBoardingList().filter((v) => {
-      const st = this.getStatusForChild(v.crianca_id);
-      return st === 'vai';
-    });
+    const targets = this.activeBoardingList().filter((v) => this.getStatusForChild(v.crianca_id) === 'vai');
     if (targets.length === 0) {
       this.showToast('Todos os alunos presentes já estão embarcados ou entregues.');
       return;
     }
 
-    this.bulkUpdating.set(true);
-    this.errorMsg.set(null);
-    try {
-      await Promise.all(
-        targets.map((v) =>
-          this.vanKids.upsertPresenca({
-            crianca_id: v.crianca_id,
-            rota_id: rotaId,
-            sentido,
-            status: 'embarcou',
-            data: this.todayIso,
-          })
-        )
-      );
-      const updated = await this.vanKids.getPresencasRotaPorData(rotaId, this.todayIso, sentido);
-      this.presencasHoje.set(updated);
-      this.showToast(`${targets.length} ${targets.length === 1 ? 'aluno marcado' : 'alunos marcados'} como embarcado!`);
-    } catch (err) {
-      this.errorMsg.set(formatSupabaseError(err));
-    } finally {
-      this.bulkUpdating.set(false);
-    }
+    this.confirmBatchModal.set({
+      action: 'todos_embarcaram',
+      count: targets.length,
+      title: 'Confirmar todos?',
+      subtitle: `Marcar ${targets.length} ${targets.length === 1 ? 'aluno' : 'alunos'} como embarcado manualmente.`,
+    });
   }
 
-  async marcarTodosEntreguesNaEscola(): Promise<void> {
+  marcarTodosEntreguesNaEscola(): void {
     const rotaId = this.selectedRouteId();
     if (!rotaId) return;
 
@@ -3225,22 +3845,15 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
       return;
     }
 
-    this.bulkUpdating.set(true);
-    this.errorMsg.set(null);
-    try {
-      await this.vanKids.registrarChegadaNaEscola(rotaId, targetIds, 'ida');
-      const updated = await this.vanKids.getPresencasRotaPorData(rotaId, this.todayIso, 'ida');
-      this.presencasHoje.set(updated);
-      this.triggerConfetti();
-      this.showToast(`${targetIds.length} ${targetIds.length === 1 ? 'aluno chegou' : 'alunos chegaram'} na escola!`);
-    } catch (err) {
-      this.errorMsg.set(formatSupabaseError(err));
-    } finally {
-      this.bulkUpdating.set(false);
-    }
+    this.confirmBatchModal.set({
+      action: 'todos_escola',
+      count: targetIds.length,
+      title: 'Confirmar todos?',
+      subtitle: `Confirmar chegada na escola para ${targetIds.length} ${targetIds.length === 1 ? 'aluno' : 'alunos'} manualmente.`,
+    });
   }
 
-  async marcarTodosEntreguesEmCasa(): Promise<void> {
+  marcarTodosEntreguesEmCasa(): void {
     const rotaId = this.selectedRouteId();
     if (!rotaId) return;
 
@@ -3252,7 +3865,51 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
       return;
     }
 
-    await this.aplicarStatusEmGrupo(targetIds, 'desembarcou');
+    this.confirmBatchModal.set({
+      action: 'todos_casa',
+      count: targetIds.length,
+      title: 'Confirmar todos?',
+      subtitle: `Confirmar entrega em casa para ${targetIds.length} ${targetIds.length === 1 ? 'aluno' : 'alunos'} manualmente.`,
+    });
+  }
+
+  async executarConfirmacaoEmLote(): Promise<void> {
+    const batch = this.confirmBatchModal();
+    const rotaId = this.selectedRouteId();
+    if (!batch || !rotaId) return;
+    this.confirmBatchModal.set(null);
+
+    if (batch.action === 'todos_embarcaram') {
+      const targetIds = this.activeBoardingList()
+        .filter((v) => this.getStatusForChild(v.crianca_id) === 'vai')
+        .map((v) => v.crianca_id);
+      if (targetIds.length === 0) return;
+      await this.aplicarStatusEmGrupo(targetIds, 'embarcou', {
+        confirmadoManual: true,
+        confettiOnSuccess: false,
+        successToast: `${targetIds.length} ${targetIds.length === 1 ? 'aluno marcado' : 'alunos marcados'} como embarcado!`,
+      });
+    } else if (batch.action === 'todos_escola') {
+      const targetIds = this.activeBoardingList()
+        .filter((v) => this.getStatusForChild(v.crianca_id) === 'embarcou')
+        .map((v) => v.crianca_id);
+      if (targetIds.length === 0) return;
+      await this.aplicarStatusEmGrupo(targetIds, 'chegou_escola', {
+        confirmadoManual: true,
+        confettiOnSuccess: true,
+        successToast: `${targetIds.length} ${targetIds.length === 1 ? 'aluno chegou' : 'alunos chegaram'} na escola!`,
+      });
+    } else if (batch.action === 'todos_casa') {
+      const targetIds = this.activeBoardingList()
+        .filter((v) => this.getStatusForChild(v.crianca_id) === 'embarcou')
+        .map((v) => v.crianca_id);
+      if (targetIds.length === 0) return;
+      await this.aplicarStatusEmGrupo(targetIds, 'desembarcou', {
+        confirmadoManual: true,
+        confettiOnSuccess: true,
+        successToast: `${targetIds.length} ${targetIds.length === 1 ? 'aluno entregue' : 'alunos entregues'} em casa!`,
+      });
+    }
   }
 
   openOcorrenciaModal(): void {
@@ -3312,15 +3969,15 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
     this.errorMsg.set(null);
 
     try {
-      if (targetIds.length > 0) {
-        await this.vanKids.registrarChegadaNaEscola(rotaId, targetIds, 'ida');
-        const updated = await this.vanKids.getPresencasRotaPorData(rotaId, this.todayIso, 'ida');
-        this.presencasHoje.set(updated);
-      }
-      this.triggerConfetti();
-      this.showToast('Chegada na escola confirmada! Pais notificados.');
-    } catch (err) {
-      this.errorMsg.set(formatSupabaseError(err));
+      await this.executarConfirmacaoPresencas({
+        rotaId,
+        sentido: 'ida',
+        status: 'chegou_escola',
+        childIds: targetIds,
+        confirmadoManual: false,
+        confettiOnSuccess: true,
+        successToast: 'Chegada na escola confirmada! Pais notificados.',
+      });
     } finally {
       this.markingArrival.set(false);
     }
@@ -3762,6 +4419,31 @@ export class DriverDashboardComponent implements OnInit, OnDestroy {
       this.errorMsg.set(formatSupabaseError(err));
     } finally {
       this.togglingVisibilityRotaId.set(null);
+    }
+  }
+
+  async toggleModoTeste(rota: Rota): Promise<void> {
+    const userId = this.auth.perfil()?.id;
+    if (!userId) return;
+
+    const nextVal = !rota.modo_teste;
+    this.togglingModoTesteRotaId.set(rota.id);
+    this.errorMsg.set(null);
+
+    try {
+      const updated = await this.vanKids.setRotaModoTeste(rota.id, userId, nextVal);
+      this.rotas.update((list) =>
+        list.map((r) => (r.id === rota.id ? { ...r, modo_teste: updated.modo_teste } : r))
+      );
+      this.showToast(
+        updated.modo_teste
+          ? 'Modo teste ligado. A localização não será verificada.'
+          : 'Modo teste desligado. Verificação de local ativa.'
+      );
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.togglingModoTesteRotaId.set(null);
     }
   }
 

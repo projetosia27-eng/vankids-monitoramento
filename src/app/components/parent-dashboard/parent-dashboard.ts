@@ -29,25 +29,36 @@ import {
   Vinculo,
 } from '../../models/vankids.models';
 import {
-  calculateDistanceMeters,
   formatSupabaseError,
   formatTimeShort,
   getInitials,
   getTodayDisplayDate,
   getTodayIsoDate,
+  normalizeSearchText,
+  calculateDistanceMeters,
 } from '../../utils/error-messages';
-import { MINUTOS_SEM_SINAL, APP_VERSION } from '../../constants/vankids.constants';
+import { MINUTOS_SEM_SINAL, RAIO_AVISO_METROS, APP_VERSION } from '../../constants/vankids.constants';
 import {
   playSoundAndVibrate,
   showBackgroundNotification,
   unlockAlertsAndNotifications,
 } from '../../utils/sound';
+import {
+  cleanCepDigits,
+  formatCep,
+  formatPrimaryChildAddress,
+  formatVoltaChildAddress,
+  getEffectiveChildAddress,
+  hasVoltaAddress,
+  lookupAddressByCep,
+} from '../../utils/address-helpers';
 import { lista } from '../../utils/leaflet-helpers';
 import { MapComponent } from '../map/map';
 import { VanMascotComponent } from '../van-mascot/van-mascot';
 import { ConfettiComponent } from '../confetti/confetti';
 import { SeletorDeEscolaComponent } from '../seletor-de-escola/seletor-de-escola';
 import { SeletorDeBairroComponent } from '../seletor-de-bairro/seletor-de-bairro';
+import { LocationPickerModalComponent } from '../location-picker-modal/location-picker-modal';
 
 type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
 
@@ -62,6 +73,7 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
     ConfettiComponent,
     SeletorDeEscolaComponent,
     SeletorDeBairroComponent,
+    LocationPickerModalComponent,
   ],
   template: `
     <app-confetti [active]="showConfetti()" />
@@ -664,7 +676,7 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                   [vanPosition]="isVanVisibleForChild() ? currentVanPos() : null"
                   [hideVan]="!isVanVisibleForChild()"
                   [blockedMessage]="vanOtherSentidoMessage()"
-                  [childParada]="trackedVinculo()?.paradas ?? null"
+                  [childParada]="effectiveChildParadaForMap()"
                   [school]="getPrimeiraEscolaDaRota(trackedVinculo()?.rotas)"
                   [rotaId]="trackedVinculo()?.rota_id ?? null"
                   [rota]="trackedVinculo()?.rotas ?? null"
@@ -929,14 +941,266 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                   (valueChange)="onCriancaEscolaChange($event)"
                 />
 
-                <app-seletor-de-bairro
-                  inputId="child-bairro"
-                  label="Bairro onde mora"
-                  placeholder="Buscar bairro em Caieiras..."
-                  [value]="criancaForm.controls.bairro_id.value"
-                  [displayFallback]="editingCriancaBairroNome()"
-                  (valueChange)="onCriancaBairroChange($event)"
-                />
+                <!-- Endereço residencial principal (Ida e padrão na Volta) -->
+                <div class="rounded-2xl border border-amber-200/80 dark:border-slate-700 bg-[#FFFBEB]/40 dark:bg-slate-800/40 p-3.5 space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <mat-icon class="text-[18px] text-[#3B82F6] shrink-0">home</mat-icon>
+                      <span class="text-xs font-extrabold text-[#1E293B] dark:text-slate-100 truncate">
+                        Endereço de casa (ida e volta)
+                      </span>
+                    </div>
+                    @if (hasPrincipalAddressDraft()) {
+                      <button
+                        type="button"
+                        (click)="apagarEnderecoNoForm('principal')"
+                        class="text-[11px] font-bold text-[#FF6B6B] hover:underline shrink-0"
+                      >
+                        Apagar endereço
+                      </button>
+                    }
+                  </div>
+
+                  <div>
+                    <label for="child-cep" class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      CEP (preenche o endereço automaticamente)
+                    </label>
+                    <div class="flex items-center gap-2">
+                      <input
+                        id="child-cep"
+                        type="text"
+                        inputmode="numeric"
+                        maxlength="9"
+                        formControlName="cep"
+                        (input)="onCepInput('principal', $event)"
+                        placeholder="07700-000"
+                        class="flex-1 min-h-[46px] px-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100 font-mono"
+                      />
+                      <button
+                        type="button"
+                        (click)="buscarCep('principal')"
+                        [disabled]="lookingUpCep() === 'principal'"
+                        class="btn-tactile min-h-[46px] px-3.5 rounded-2xl bg-[#3B82F6] hover:bg-blue-600 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 shrink-0"
+                      >
+                        <mat-icon class="text-[16px]" [class.animate-spin]="lookingUpCep() === 'principal'">
+                          {{ lookingUpCep() === 'principal' ? 'autorenew' : 'search' }}
+                        </mat-icon>
+                        <span>{{ lookingUpCep() === 'principal' ? 'Buscando...' : 'Buscar' }}</span>
+                      </button>
+                    </div>
+                    @if (cepErrorPrincipal(); as cepErr) {
+                      <p class="mt-1 text-[11px] font-semibold text-red-600 dark:text-red-400">{{ cepErr }}</p>
+                    } @else if (cepInfoPrincipal(); as cepInfo) {
+                      <p class="mt-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">{{ cepInfo }}</p>
+                    }
+                  </div>
+
+                  <div class="grid grid-cols-3 gap-2">
+                    <div class="col-span-2">
+                      <label for="child-rua" class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                        Rua / Avenida
+                      </label>
+                      <input
+                        id="child-rua"
+                        type="text"
+                        formControlName="rua"
+                        placeholder="Ex.: Av. dos Estudantes"
+                        class="w-full min-h-[46px] px-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                      />
+                    </div>
+                    <div>
+                      <label for="child-numero" class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                        Número
+                      </label>
+                      <input
+                        id="child-numero"
+                        type="text"
+                        formControlName="numero"
+                        placeholder="123"
+                        class="w-full min-h-[46px] px-3 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                      />
+                    </div>
+                  </div>
+
+                  <app-seletor-de-bairro
+                    inputId="child-bairro"
+                    label="Bairro (Caieiras)"
+                    placeholder="Buscar bairro em Caieiras..."
+                    [value]="criancaForm.controls.bairro_id.value"
+                    [displayFallback]="editingCriancaBairroNome()"
+                    (valueChange)="onCriancaBairroChange($event)"
+                  />
+
+                  <div>
+                    <label for="child-ref" class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                      Ponto de referência
+                    </label>
+                    <input
+                      id="child-ref"
+                      type="text"
+                      formControlName="ponto_referencia"
+                      placeholder="Ex.: Portão azul, perto da padaria"
+                      class="w-full min-h-[46px] px-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                    />
+                  </div>
+
+                  <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                    <button
+                      type="button"
+                      (click)="openAddressMapPicker('principal')"
+                      class="btn-tactile min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-[#3B82F6]/40 text-[#3B82F6] font-bold text-xs flex items-center gap-1.5"
+                    >
+                      <mat-icon class="text-[16px]">pin_drop</mat-icon>
+                      <span>{{ criancaLat() !== null && criancaLng() !== null ? 'Ajustar ponto no mapa' : 'Confirmar no mapa' }}</span>
+                    </button>
+                    @if (criancaLat() !== null && criancaLng() !== null) {
+                      <span class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+                        <mat-icon class="text-[14px]">check_circle</mat-icon>
+                        <span>Local marcado ({{ criancaLat()!.toFixed(5) }}, {{ criancaLng()!.toFixed(5) }})</span>
+                      </span>
+                    } @else {
+                      <span class="text-[11px] text-slate-500 dark:text-slate-400">
+                        Confirme o ponto exato no mapa
+                      </span>
+                    }
+                  </div>
+                </div>
+
+                <!-- Segundo endereço opcional (somente na Volta) -->
+                <div class="rounded-2xl border border-dashed border-slate-300 dark:border-slate-700 p-3.5 space-y-3">
+                  <div class="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      (click)="toggleUsarEnderecoVolta()"
+                      class="flex items-center gap-2 text-left min-w-0"
+                    >
+                      <mat-icon class="text-[20px]" [class.text-[#3B82F6]]="usarEnderecoVolta()" [class.text-slate-400]="!usarEnderecoVolta()">
+                        {{ usarEnderecoVolta() ? 'check_box' : 'check_box_outline_blank' }}
+                      </mat-icon>
+                      <div class="min-w-0">
+                        <div class="text-xs font-extrabold text-[#1E293B] dark:text-slate-100">
+                          Endereço diferente na volta (opcional)
+                        </div>
+                        <div class="text-[11px] text-slate-500 dark:text-slate-400">
+                          Ex.: casa da avó. Se vazio, usa o endereço principal.
+                        </div>
+                      </div>
+                    </button>
+                    @if (usarEnderecoVolta() && hasVoltaAddressDraft()) {
+                      <button
+                        type="button"
+                        (click)="apagarEnderecoNoForm('volta')"
+                        class="text-[11px] font-bold text-[#FF6B6B] hover:underline shrink-0"
+                      >
+                        Apagar
+                      </button>
+                    }
+                  </div>
+
+                  @if (usarEnderecoVolta()) {
+                    <div class="space-y-3 pt-1">
+                      <div>
+                        <label for="child-volta-cep" class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                          CEP (volta)
+                        </label>
+                        <div class="flex items-center gap-2">
+                          <input
+                            id="child-volta-cep"
+                            type="text"
+                            inputmode="numeric"
+                            maxlength="9"
+                            formControlName="volta_cep"
+                            (input)="onCepInput('volta', $event)"
+                            placeholder="07700-000"
+                            class="flex-1 min-h-[46px] px-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100 font-mono"
+                          />
+                          <button
+                            type="button"
+                            (click)="buscarCep('volta')"
+                            [disabled]="lookingUpCep() === 'volta'"
+                            class="btn-tactile min-h-[46px] px-3.5 rounded-2xl bg-[#3B82F6] hover:bg-blue-600 disabled:opacity-60 text-white font-bold text-xs flex items-center gap-1.5 shrink-0"
+                          >
+                            <mat-icon class="text-[16px]" [class.animate-spin]="lookingUpCep() === 'volta'">
+                              {{ lookingUpCep() === 'volta' ? 'autorenew' : 'search' }}
+                            </mat-icon>
+                            <span>{{ lookingUpCep() === 'volta' ? 'Buscando...' : 'Buscar' }}</span>
+                          </button>
+                        </div>
+                        @if (cepErrorVolta(); as cepErrV) {
+                          <p class="mt-1 text-[11px] font-semibold text-red-600 dark:text-red-400">{{ cepErrV }}</p>
+                        } @else if (cepInfoVolta(); as cepInfoV) {
+                          <p class="mt-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">{{ cepInfoV }}</p>
+                        }
+                      </div>
+
+                      <div class="grid grid-cols-3 gap-2">
+                        <div class="col-span-2">
+                          <label for="child-volta-rua" class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                            Rua / Avenida (volta)
+                          </label>
+                          <input
+                            id="child-volta-rua"
+                            type="text"
+                            formControlName="volta_rua"
+                            placeholder="Ex.: Rua das Flores"
+                            class="w-full min-h-[46px] px-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                          />
+                        </div>
+                        <div>
+                          <label for="child-volta-numero" class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                            Número
+                          </label>
+                          <input
+                            id="child-volta-numero"
+                            type="text"
+                            formControlName="volta_numero"
+                            placeholder="45"
+                            class="w-full min-h-[46px] px-3 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                          />
+                        </div>
+                      </div>
+
+                      <app-seletor-de-bairro
+                        inputId="child-volta-bairro"
+                        label="Bairro de entrega (Caieiras)"
+                        placeholder="Buscar bairro em Caieiras..."
+                        [value]="criancaForm.controls.volta_bairro_id.value"
+                        [displayFallback]="editingCriancaVoltaBairroNome()"
+                        (valueChange)="onCriancaVoltaBairroChange($event)"
+                      />
+
+                      <div>
+                        <label for="child-volta-ref" class="block text-[11px] font-bold text-slate-600 dark:text-slate-400 mb-1">
+                          Ponto de referência (volta)
+                        </label>
+                        <input
+                          id="child-volta-ref"
+                          type="text"
+                          formControlName="volta_ponto_referencia"
+                          placeholder="Ex.: Casa da avó Maria"
+                          class="w-full min-h-[46px] px-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
+                        />
+                      </div>
+
+                      <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          (click)="openAddressMapPicker('volta')"
+                          class="btn-tactile min-h-[42px] px-3.5 rounded-xl bg-white dark:bg-slate-900 border border-[#3B82F6]/40 text-[#3B82F6] font-bold text-xs flex items-center gap-1.5"
+                        >
+                          <mat-icon class="text-[16px]">pin_drop</mat-icon>
+                          <span>{{ criancaVoltaLat() !== null && criancaVoltaLng() !== null ? 'Ajustar ponto no mapa' : 'Confirmar no mapa' }}</span>
+                        </button>
+                        @if (criancaVoltaLat() !== null && criancaVoltaLng() !== null) {
+                          <span class="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+                            <mat-icon class="text-[14px]">check_circle</mat-icon>
+                            <span>Local marcado ({{ criancaVoltaLat()!.toFixed(5) }}, {{ criancaVoltaLng()!.toFixed(5) }})</span>
+                          </span>
+                        }
+                      </div>
+                    </div>
+                  }
+                </div>
 
                 <div>
                   <label for="child-foto" class="block text-xs font-bold text-slate-600 dark:text-slate-400 mb-1">
@@ -950,6 +1214,11 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
                     class="w-full min-h-[48px] px-4 rounded-2xl bg-[#FFFBEB]/60 dark:bg-slate-800 border border-amber-200/80 dark:border-slate-700 text-sm text-[#1E293B] dark:text-slate-100"
                   />
                 </div>
+
+                <p class="text-[11px] text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <mat-icon class="text-[14px] text-emerald-600 shrink-0">lock</mat-icon>
+                  <span>O endereço fica visível apenas para você e para o motorista vinculado.</span>
+                </p>
 
                 <button
                   type="submit"
@@ -971,53 +1240,100 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
               } @else {
                 <div class="divide-y divide-slate-100 dark:divide-slate-800 pt-2">
                   @for (c of criancas(); track c.id) {
-                    <div class="py-3.5 flex items-center justify-between gap-3">
-                      <div class="flex items-center gap-3 min-w-0">
-                        @if (c.foto_url || c.foto) {
-                          <img
-                            [src]="c.foto_url || c.foto"
-                            [alt]="c.nome"
-                            class="w-11 h-11 rounded-full object-cover shrink-0"
-                            referrerpolicy="no-referrer"
-                          />
-                        } @else {
-                          <div class="w-11 h-11 rounded-full bg-[#FFC83D] text-[#1E293B] font-extrabold text-xs flex items-center justify-center shrink-0">
-                            {{ getInitials(c.nome) }}
+                    @let primaryAddr = getPrimaryAddressInfo(c);
+                    @let voltaAddr = getVoltaAddressInfo(c);
+                    <div class="py-3.5 space-y-2">
+                      <div class="flex items-start justify-between gap-3">
+                        <div class="flex items-start gap-3 min-w-0">
+                          @if (c.foto_url || c.foto) {
+                            <img
+                              [src]="c.foto_url || c.foto"
+                              [alt]="c.nome"
+                              class="w-11 h-11 rounded-full object-cover shrink-0 mt-0.5"
+                              referrerpolicy="no-referrer"
+                            />
+                          } @else {
+                            <div class="w-11 h-11 rounded-full bg-[#FFC83D] text-[#1E293B] font-extrabold text-xs flex items-center justify-center shrink-0 mt-0.5">
+                              {{ getInitials(c.nome) }}
+                            </div>
+                          }
+                          <div class="min-w-0 space-y-0.5">
+                            <div class="font-bold text-sm text-[#1E293B] dark:text-slate-100 truncate">{{ c.nome }}</div>
+                            @if (c.escolas?.nome || c.escola_nome) {
+                              <div class="text-xs text-slate-500 dark:text-slate-400 truncate">
+                                {{ c.escolas?.nome || c.escola_nome }}
+                              </div>
+                            }
+                            @if (primaryAddr.hasAddress) {
+                              <div class="text-[11px] text-slate-600 dark:text-slate-300 flex items-start gap-1">
+                                <mat-icon class="text-[14px] text-[#3B82F6] shrink-0 mt-0.5">home</mat-icon>
+                                <span class="break-words">
+                                  {{ primaryAddr.formattedLine || 'Ponto marcado no mapa' }}
+                                  @if (primaryAddr.hasCoords) {
+                                    <span class="text-emerald-600 dark:text-emerald-400 font-semibold"> · GPS ok</span>
+                                  }
+                                </span>
+                              </div>
+                            } @else if (c.bairros?.nome) {
+                              <div class="text-[11px] text-slate-400 dark:text-slate-500 truncate">
+                                Bairro: {{ c.bairros?.nome }}
+                              </div>
+                            }
+                            @if (voltaAddr.hasAddress) {
+                              <div class="text-[11px] text-slate-500 dark:text-slate-400 flex items-start gap-1">
+                                <mat-icon class="text-[14px] text-amber-500 shrink-0 mt-0.5">keyboard_return</mat-icon>
+                                <span class="break-words">
+                                  Volta: {{ voltaAddr.formattedLine || 'Ponto marcado no mapa' }}
+                                </span>
+                              </div>
+                            }
                           </div>
-                        }
-                        <div class="min-w-0">
-                          <div class="font-bold text-sm text-[#1E293B] dark:text-slate-100 truncate">{{ c.nome }}</div>
-                          @if (c.escolas?.nome || c.escola_nome) {
-                            <div class="text-xs text-slate-500 dark:text-slate-400 truncate">
-                              {{ c.escolas?.nome || c.escola_nome }}
-                            </div>
-                          }
-                          @if (c.bairros?.nome) {
-                            <div class="text-[11px] text-slate-400 dark:text-slate-500 truncate">
-                              Bairro: {{ c.bairros?.nome }}
-                            </div>
-                          }
+                        </div>
+
+                        <div class="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            (click)="startEditCrianca(c)"
+                            class="btn-tactile min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl text-slate-500 hover:bg-amber-50 dark:hover:bg-slate-800"
+                            title="Editar"
+                          >
+                            <mat-icon class="text-[19px]">edit</mat-icon>
+                          </button>
+                          <button
+                            type="button"
+                            (click)="removeCrianca(c.id)"
+                            class="btn-tactile min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl text-[#FF6B6B] hover:bg-red-50 dark:hover:bg-red-950/40"
+                            title="Excluir"
+                          >
+                            <mat-icon class="text-[19px]">delete</mat-icon>
+                          </button>
                         </div>
                       </div>
 
-                      <div class="flex items-center gap-1 shrink-0">
-                        <button
-                          type="button"
-                          (click)="startEditCrianca(c)"
-                          class="btn-tactile min-h-[48px] min-w-[48px] flex items-center justify-center rounded-2xl text-slate-500 hover:bg-amber-50 dark:hover:bg-slate-800"
-                          title="Editar"
-                        >
-                          <mat-icon class="text-[19px]">edit</mat-icon>
-                        </button>
-                        <button
-                          type="button"
-                          (click)="removeCrianca(c.id)"
-                          class="btn-tactile min-h-[48px] min-w-[48px] flex items-center justify-center rounded-2xl text-[#FF6B6B] hover:bg-red-50 dark:hover:bg-red-950/40"
-                          title="Excluir"
-                        >
-                          <mat-icon class="text-[19px]">delete</mat-icon>
-                        </button>
-                      </div>
+                      @if (primaryAddr.hasAddress || voltaAddr.hasAddress) {
+                        <div class="flex flex-wrap items-center gap-2 pl-14">
+                          @if (primaryAddr.hasAddress) {
+                            <button
+                              type="button"
+                              [disabled]="clearingAddressKey() === c.id + ':principal'"
+                              (click)="apagarEnderecoSalvo(c, 'principal')"
+                              class="text-[11px] font-bold text-[#FF6B6B] hover:underline disabled:opacity-50"
+                            >
+                              Apagar endereço principal
+                            </button>
+                          }
+                          @if (voltaAddr.hasAddress) {
+                            <button
+                              type="button"
+                              [disabled]="clearingAddressKey() === c.id + ':volta'"
+                              (click)="apagarEnderecoSalvo(c, 'volta')"
+                              class="text-[11px] font-bold text-slate-500 hover:text-[#FF6B6B] hover:underline disabled:opacity-50"
+                            >
+                              Apagar endereço de volta
+                            </button>
+                          }
+                        </div>
+                      }
                     </div>
                   }
                 </div>
@@ -1492,6 +1808,17 @@ type ParentTab = 'inicio' | 'mapa' | 'criancas' | 'perfil';
           <span>Perfil</span>
         </button>
       </nav>
+
+      <!-- Modal de mapa para confirmar endereço residencial -->
+      @if (addressMapPicker(); as pickerKind) {
+        <app-location-picker-modal
+          [title]="pickerKind === 'volta' ? 'Confirmar endereço de volta' : 'Confirmar endereço de casa'"
+          [initialLat]="pickerKind === 'volta' ? criancaVoltaLat() : criancaLat()"
+          [initialLng]="pickerKind === 'volta' ? criancaVoltaLng() : criancaLng()"
+          (locationPicked)="onAddressLocationPicked($event)"
+          (cancelled)="addressMapPicker.set(null)"
+        />
+      }
     </div>
   `,
 })
@@ -1523,6 +1850,19 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
 
   public editingCriancaEscolaNome = signal<string>('');
   public editingCriancaBairroNome = signal<string>('');
+  public editingCriancaVoltaBairroNome = signal<string>('');
+  public usarEnderecoVolta = signal<boolean>(false);
+  public addressMapPicker = signal<'principal' | 'volta' | null>(null);
+  public criancaLat = signal<number | null>(null);
+  public criancaLng = signal<number | null>(null);
+  public criancaVoltaLat = signal<number | null>(null);
+  public criancaVoltaLng = signal<number | null>(null);
+  public clearingAddressKey = signal<string | null>(null);
+  public lookingUpCep = signal<'principal' | 'volta' | null>(null);
+  public cepErrorPrincipal = signal<string | null>(null);
+  public cepErrorVolta = signal<string | null>(null);
+  public cepInfoPrincipal = signal<string | null>(null);
+  public cepInfoVolta = signal<string | null>(null);
   public schoolMismatchWarning = signal<string | null>(null);
 
   public previewRotaConvite = signal<Rota | null>(null);
@@ -1591,17 +1931,43 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     return null;
   });
 
+  public effectiveChildParadaForMap = computed<Parada | null>(() => {
+    const tv = this.trackedVinculo();
+    if (!tv) return null;
+    const sentido: SentidoViagem = tv.rotas?.sentido_ativo ?? this.activeTrilhaTab();
+    const addr = getEffectiveChildAddress(tv.criancas, sentido);
+    if (addr.hasCoords && addr.lat !== null && addr.lng !== null) {
+      return {
+        id: tv.paradas?.id || tv.crianca_id,
+        rota_id: tv.rota_id,
+        nome: addr.isVoltaOverride ? 'Endereço de volta' : 'Casa do aluno',
+        endereco: addr.shortLine || null,
+        ordem: tv.paradas?.ordem ?? 1,
+        lat: addr.lat,
+        lng: addr.lng,
+      };
+    }
+    return tv.paradas ?? null;
+  });
+
   public proximityAlertText = computed(() => {
     const pos = this.currentVanPos();
     const tv = this.trackedVinculo();
-    if (!pos || !this.isVanVisibleForChild() || !tv?.paradas?.lat || !tv.paradas?.lng) {
+    if (!pos || !this.isVanVisibleForChild() || !tv) {
       return null;
     }
-    const dist = calculateDistanceMeters(pos.lat, pos.lng, tv.paradas.lat, tv.paradas.lng);
-    if (dist <= 500) {
-      return tv.rotas?.sentido_ativo === 'volta'
-        ? `A van está a cerca de ${Math.round(dist)} m de casa para entregar seu filho.`
-        : `A van está a cerca de ${Math.round(dist)} m do ponto de embarque (${tv.paradas.nome}).`;
+    const sentido: SentidoViagem = tv.rotas?.sentido_ativo ?? 'ida';
+    const addr = getEffectiveChildAddress(tv.criancas, sentido);
+    const targetLat = addr.hasCoords ? addr.lat : tv.paradas?.lat ?? null;
+    const targetLng = addr.hasCoords ? addr.lng : tv.paradas?.lng ?? null;
+    if (targetLat === null || targetLng === null) {
+      return null;
+    }
+    const dist = calculateDistanceMeters(pos.lat, pos.lng, targetLat, targetLng);
+    if (dist <= RAIO_AVISO_METROS) {
+      return sentido === 'volta'
+        ? `A van está chegando (${Math.round(dist)} m do endereço de entrega).`
+        : `A van está chegando (${Math.round(dist)} m de casa).`;
     }
     return null;
   });
@@ -1626,6 +1992,15 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     escola_id: new FormControl('', { nonNullable: true }),
     bairro_id: new FormControl('', { nonNullable: true }),
     foto_url: new FormControl('', { nonNullable: true }),
+    cep: new FormControl('', { nonNullable: true }),
+    rua: new FormControl('', { nonNullable: true }),
+    numero: new FormControl('', { nonNullable: true }),
+    ponto_referencia: new FormControl('', { nonNullable: true }),
+    volta_cep: new FormControl('', { nonNullable: true }),
+    volta_rua: new FormControl('', { nonNullable: true }),
+    volta_numero: new FormControl('', { nonNullable: true }),
+    volta_bairro_id: new FormControl('', { nonNullable: true }),
+    volta_ponto_referencia: new FormControl('', { nonNullable: true }),
   });
 
   public conviteForm = new FormGroup({
@@ -1640,9 +2015,12 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
   private rotasChannel: RealtimeChannel | null = null;
   private vinculosChannel: RealtimeChannel | null = null;
   private avisosChannels = new Map<string, RealtimeChannel>();
+  private alertedProximityKeys = new Set<string>();
   private signalTimer: ReturnType<typeof setInterval> | null = null;
   private toastTimeout: ReturnType<typeof setTimeout> | null = null;
   private confettiTimeout: ReturnType<typeof setTimeout> | null = null;
+  private lastCepQueriedPrincipal = '';
+  private lastCepQueriedVolta = '';
   private touchStartY = 0;
 
   async ngOnInit(): Promise<void> {
@@ -2062,6 +2440,9 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
       try {
         const latest = await this.vanKids.getUltimaPosicao(rotaId);
         this.currentVanPos.set(latest);
+        if (latest) {
+          this.checkParentProximityAlert(latest);
+        }
       } catch {
         this.currentVanPos.set(null);
       }
@@ -2070,10 +2451,37 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
         if (this.isVanVisibleForChild()) {
           this.currentVanPos.set(novaPos);
           this.checkSignalTimeout();
+          this.checkParentProximityAlert(novaPos);
         }
       });
     }
     this.checkSignalTimeout();
+  }
+
+  private checkParentProximityAlert(pos: Posicao): void {
+    const tv = this.trackedVinculo();
+    if (!tv || !this.isVanVisibleForChild()) return;
+    const sentido: SentidoViagem = tv.rotas?.sentido_ativo ?? 'ida';
+    const addr = getEffectiveChildAddress(tv.criancas, sentido);
+    const targetLat = addr.hasCoords ? addr.lat : tv.paradas?.lat ?? null;
+    const targetLng = addr.hasCoords ? addr.lng : tv.paradas?.lng ?? null;
+    if (targetLat === null || targetLng === null) return;
+
+    const presenca = this.getPresenca(tv.crianca_id, tv.rota_id, sentido);
+    const st = presenca?.status ?? 'vai';
+    const shouldNotify = sentido === 'ida' ? st === 'vai' : st === 'embarcou';
+    if (!shouldNotify) return;
+
+    const dist = calculateDistanceMeters(pos.lat, pos.lng, targetLat, targetLng);
+    if (dist <= RAIO_AVISO_METROS) {
+      const key = `${tv.rota_id}:${sentido}:${tv.crianca_id}`;
+      if (!this.alertedProximityKeys.has(key)) {
+        this.alertedProximityKeys.add(key);
+        this.showToast('A van está chegando');
+        playSoundAndVibrate();
+        showBackgroundNotification('VanKids', 'A van está chegando');
+      }
+    }
   }
 
   private cleanupPresencasChannels(): void {
@@ -2679,15 +3087,296 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
   }
 
   // ---------------- CRUD CRIANÇAS ----------------
+  getPrimaryAddressInfo(c: Crianca) {
+    return formatPrimaryChildAddress(c);
+  }
+
+  getVoltaAddressInfo(c: Crianca) {
+    return formatVoltaChildAddress(c);
+  }
+
+  onCriancaVoltaBairroChange(bairroId: string): void {
+    this.criancaForm.patchValue({ volta_bairro_id: bairroId });
+  }
+
+  toggleUsarEnderecoVolta(): void {
+    this.usarEnderecoVolta.update((v) => !v);
+  }
+
+  onCepInput(tipo: 'principal' | 'volta', event: Event): void {
+    const input = event.target as HTMLInputElement;
+    const formatted = formatCep(input.value);
+    const digits = cleanCepDigits(formatted);
+    input.value = formatted;
+
+    if (tipo === 'principal') {
+      this.criancaForm.patchValue({ cep: formatted }, { emitEvent: false });
+      this.cepErrorPrincipal.set(null);
+      if (digits.length < 8) {
+        this.cepInfoPrincipal.set(null);
+        this.lastCepQueriedPrincipal = '';
+      } else if (digits !== this.lastCepQueriedPrincipal) {
+        void this.buscarCep('principal');
+      }
+    } else {
+      this.criancaForm.patchValue({ volta_cep: formatted }, { emitEvent: false });
+      this.cepErrorVolta.set(null);
+      if (digits.length < 8) {
+        this.cepInfoVolta.set(null);
+        this.lastCepQueriedVolta = '';
+      } else if (digits !== this.lastCepQueriedVolta) {
+        void this.buscarCep('volta');
+      }
+    }
+  }
+
+  async buscarCep(tipo: 'principal' | 'volta'): Promise<void> {
+    const rawCep =
+      tipo === 'principal'
+        ? this.criancaForm.controls.cep.value
+        : this.criancaForm.controls.volta_cep.value;
+    const digits = cleanCepDigits(rawCep);
+
+    if (digits.length !== 8) {
+      if (tipo === 'principal') {
+        this.cepErrorPrincipal.set('Informe um CEP com 8 dígitos.');
+        this.cepInfoPrincipal.set(null);
+      } else {
+        this.cepErrorVolta.set('Informe um CEP com 8 dígitos.');
+        this.cepInfoVolta.set(null);
+      }
+      return;
+    }
+
+    if (tipo === 'principal') {
+      this.lastCepQueriedPrincipal = digits;
+      this.cepErrorPrincipal.set(null);
+      this.cepInfoPrincipal.set(null);
+    } else {
+      this.lastCepQueriedVolta = digits;
+      this.cepErrorVolta.set(null);
+      this.cepInfoVolta.set(null);
+    }
+
+    this.lookingUpCep.set(tipo);
+    try {
+      const result = await lookupAddressByCep(digits);
+      if (!result) {
+        const notFoundMsg = 'CEP não encontrado. Confira os dígitos ou preencha manualmente.';
+        if (tipo === 'principal') this.cepErrorPrincipal.set(notFoundMsg);
+        else this.cepErrorVolta.set(notFoundMsg);
+        return;
+      }
+
+      let matchedBairroId = '';
+      let matchedBairroNome = result.bairro;
+      if (result.bairro) {
+        try {
+          const bairros = await this.vanKids.getBairrosCaieiras();
+          const targetNorm = normalizeSearchText(result.bairro);
+          const found = bairros.find((b) => normalizeSearchText(b.nome) === targetNorm);
+          if (found) {
+            matchedBairroId = found.id;
+            matchedBairroNome = found.nome;
+          } else if (normalizeSearchText(result.localidade) === 'caieiras') {
+            try {
+              const created = await this.vanKids.createBairroCaieiras(result.bairro);
+              matchedBairroId = created.id;
+              matchedBairroNome = created.nome;
+            } catch {
+              matchedBairroId = '';
+            }
+          }
+        } catch {
+          matchedBairroId = '';
+        }
+      }
+
+      if (tipo === 'principal') {
+        const currentRef = this.criancaForm.controls.ponto_referencia.value.trim();
+        this.criancaForm.patchValue({
+          cep: result.cep,
+          rua: result.logradouro || this.criancaForm.controls.rua.value,
+          ...(matchedBairroId ? { bairro_id: matchedBairroId } : {}),
+          ...(!currentRef && result.complemento ? { ponto_referencia: result.complemento } : {}),
+        });
+        if (matchedBairroNome) {
+          this.editingCriancaBairroNome.set(matchedBairroNome);
+        }
+        this.cepInfoPrincipal.set(
+          matchedBairroId
+            ? 'Endereço preenchido! Informe o número e confirme o ponto no mapa.'
+            : result.bairro
+              ? `Rua preenchida! Bairro "${result.bairro}" (${result.localidade}) — selecione ou adicione abaixo.`
+              : 'Endereço preenchido! Complete o bairro, o número e confirme no mapa.'
+        );
+      } else {
+        const currentRef = this.criancaForm.controls.volta_ponto_referencia.value.trim();
+        this.criancaForm.patchValue({
+          volta_cep: result.cep,
+          volta_rua: result.logradouro || this.criancaForm.controls.volta_rua.value,
+          ...(matchedBairroId ? { volta_bairro_id: matchedBairroId } : {}),
+          ...(!currentRef && result.complemento
+            ? { volta_ponto_referencia: result.complemento }
+            : {}),
+        });
+        if (matchedBairroNome) {
+          this.editingCriancaVoltaBairroNome.set(matchedBairroNome);
+        }
+        this.cepInfoVolta.set(
+          matchedBairroId
+            ? 'Endereço de volta preenchido! Informe o número e confirme no mapa.'
+            : result.bairro
+              ? `Rua preenchida! Bairro "${result.bairro}" (${result.localidade}) — selecione ou adicione abaixo.`
+              : 'Endereço de volta preenchido! Complete o bairro e o número.'
+        );
+      }
+      this.showToast('Endereço preenchido pelo CEP!');
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : 'Não foi possível consultar o CEP agora. Preencha manualmente.';
+      if (tipo === 'principal') {
+        this.lastCepQueriedPrincipal = '';
+        this.cepErrorPrincipal.set(msg);
+      } else {
+        this.lastCepQueriedVolta = '';
+        this.cepErrorVolta.set(msg);
+      }
+    } finally {
+      this.lookingUpCep.set(null);
+    }
+  }
+
+  hasPrincipalAddressDraft(): boolean {
+    const raw = this.criancaForm.getRawValue();
+    return Boolean(
+      raw.cep.trim() ||
+        raw.rua.trim() ||
+        raw.numero.trim() ||
+        raw.ponto_referencia.trim() ||
+        this.criancaLat() !== null ||
+        this.criancaLng() !== null
+    );
+  }
+
+  hasVoltaAddressDraft(): boolean {
+    const raw = this.criancaForm.getRawValue();
+    return Boolean(
+      raw.volta_cep.trim() ||
+        raw.volta_rua.trim() ||
+        raw.volta_numero.trim() ||
+        raw.volta_bairro_id ||
+        raw.volta_ponto_referencia.trim() ||
+        this.criancaVoltaLat() !== null ||
+        this.criancaVoltaLng() !== null
+    );
+  }
+
+  openAddressMapPicker(tipo: 'principal' | 'volta'): void {
+    this.addressMapPicker.set(tipo);
+  }
+
+  onAddressLocationPicked(coords: { lat: number; lng: number }): void {
+    const target = this.addressMapPicker();
+    if (target === 'volta') {
+      this.criancaVoltaLat.set(coords.lat);
+      this.criancaVoltaLng.set(coords.lng);
+    } else if (target === 'principal') {
+      this.criancaLat.set(coords.lat);
+      this.criancaLng.set(coords.lng);
+    }
+    this.addressMapPicker.set(null);
+    this.showToast('Ponto confirmado no mapa!');
+  }
+
+  apagarEnderecoNoForm(tipo: 'principal' | 'volta'): void {
+    if (tipo === 'principal') {
+      this.criancaForm.patchValue({
+        cep: '',
+        rua: '',
+        numero: '',
+        ponto_referencia: '',
+      });
+      this.criancaLat.set(null);
+      this.criancaLng.set(null);
+      this.cepErrorPrincipal.set(null);
+      this.cepInfoPrincipal.set(null);
+      this.lastCepQueriedPrincipal = '';
+    } else {
+      this.criancaForm.patchValue({
+        volta_cep: '',
+        volta_rua: '',
+        volta_numero: '',
+        volta_bairro_id: '',
+        volta_ponto_referencia: '',
+      });
+      this.editingCriancaVoltaBairroNome.set('');
+      this.criancaVoltaLat.set(null);
+      this.criancaVoltaLng.set(null);
+      this.cepErrorVolta.set(null);
+      this.cepInfoVolta.set(null);
+      this.lastCepQueriedVolta = '';
+    }
+  }
+
+  async apagarEnderecoSalvo(c: Crianca, tipo: 'principal' | 'volta'): Promise<void> {
+    const userId = this.auth.perfil()?.id;
+    if (!userId) return;
+    const key = `${c.id}:${tipo}`;
+    this.clearingAddressKey.set(key);
+    this.errorMsg.set(null);
+    try {
+      const updated = await this.vanKids.clearCriancaEndereco(c.id, userId, tipo);
+      this.criancas.update((list) => list.map((item) => (item.id === c.id ? updated : item)));
+      this.vinculos.update((list) =>
+        list.map((v) => (v.crianca_id === c.id ? { ...v, criancas: updated } : v))
+      );
+      if (this.editingCriancaId() === c.id) {
+        this.apagarEnderecoNoForm(tipo);
+        if (tipo === 'volta') this.usarEnderecoVolta.set(false);
+      }
+      this.showToast(
+        tipo === 'volta' ? 'Endereço de volta apagado.' : 'Endereço principal apagado.'
+      );
+    } catch (err) {
+      this.errorMsg.set(formatSupabaseError(err));
+    } finally {
+      this.clearingAddressKey.set(null);
+    }
+  }
+
   startEditCrianca(c: Crianca): void {
     this.editingCriancaId.set(c.id);
     this.editingCriancaEscolaNome.set(c.escolas?.nome || '');
     this.editingCriancaBairroNome.set(c.bairros?.nome || '');
+    this.editingCriancaVoltaBairroNome.set(c.volta_bairros?.nome || '');
+    this.criancaLat.set(typeof c.lat === 'number' ? c.lat : null);
+    this.criancaLng.set(typeof c.lng === 'number' ? c.lng : null);
+    this.criancaVoltaLat.set(typeof c.volta_lat === 'number' ? c.volta_lat : null);
+    this.criancaVoltaLng.set(typeof c.volta_lng === 'number' ? c.volta_lng : null);
+    this.usarEnderecoVolta.set(hasVoltaAddress(c));
+    this.cepErrorPrincipal.set(null);
+    this.cepErrorVolta.set(null);
+    this.cepInfoPrincipal.set(null);
+    this.cepInfoVolta.set(null);
+    this.lastCepQueriedPrincipal = cleanCepDigits(c.cep);
+    this.lastCepQueriedVolta = cleanCepDigits(c.volta_cep);
     this.criancaForm.setValue({
       nome: c.nome,
       escola_id: c.escola_id || '',
       bairro_id: c.bairro_id || '',
       foto_url: c.foto_url || c.foto || '',
+      cep: formatCep(c.cep),
+      rua: c.rua || '',
+      numero: c.numero || '',
+      ponto_referencia: c.ponto_referencia || '',
+      volta_cep: formatCep(c.volta_cep),
+      volta_rua: c.volta_rua || '',
+      volta_numero: c.volta_numero || '',
+      volta_bairro_id: c.volta_bairro_id || '',
+      volta_ponto_referencia: c.volta_ponto_referencia || '',
     });
   }
 
@@ -2695,18 +3384,66 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
     this.editingCriancaId.set(null);
     this.editingCriancaEscolaNome.set('');
     this.editingCriancaBairroNome.set('');
-    this.criancaForm.reset({ nome: '', escola_id: '', bairro_id: '', foto_url: '' });
+    this.editingCriancaVoltaBairroNome.set('');
+    this.criancaLat.set(null);
+    this.criancaLng.set(null);
+    this.criancaVoltaLat.set(null);
+    this.criancaVoltaLng.set(null);
+    this.usarEnderecoVolta.set(false);
+    this.cepErrorPrincipal.set(null);
+    this.cepErrorVolta.set(null);
+    this.cepInfoPrincipal.set(null);
+    this.cepInfoVolta.set(null);
+    this.lastCepQueriedPrincipal = '';
+    this.lastCepQueriedVolta = '';
+    this.criancaForm.reset({
+      nome: '',
+      escola_id: '',
+      bairro_id: '',
+      foto_url: '',
+      cep: '',
+      rua: '',
+      numero: '',
+      ponto_referencia: '',
+      volta_cep: '',
+      volta_rua: '',
+      volta_numero: '',
+      volta_bairro_id: '',
+      volta_ponto_referencia: '',
+    });
   }
 
   async saveCrianca(): Promise<void> {
     const userId = this.auth.perfil()?.id;
     if (!userId) return;
 
-    const { nome, escola_id, bairro_id, foto_url } = this.criancaForm.getRawValue();
-    if (!nome.trim()) {
+    const raw = this.criancaForm.getRawValue();
+    if (!raw.nome.trim()) {
       this.errorMsg.set('Informe o nome da criança.');
       return;
     }
+
+    const saveVolta = this.usarEnderecoVolta();
+    const formattedCep = cleanCepDigits(raw.cep).length === 8 ? formatCep(raw.cep) : raw.cep.trim();
+    const formattedVoltaCep =
+      cleanCepDigits(raw.volta_cep).length === 8
+        ? formatCep(raw.volta_cep)
+        : raw.volta_cep.trim();
+    const addressPayload = {
+      cep: formattedCep || null,
+      rua: raw.rua.trim() || null,
+      numero: raw.numero.trim() || null,
+      ponto_referencia: raw.ponto_referencia.trim() || null,
+      lat: this.criancaLat(),
+      lng: this.criancaLng(),
+      volta_cep: saveVolta ? formattedVoltaCep || null : null,
+      volta_rua: saveVolta ? raw.volta_rua.trim() || null : null,
+      volta_numero: saveVolta ? raw.volta_numero.trim() || null : null,
+      volta_bairro_id: saveVolta ? raw.volta_bairro_id || null : null,
+      volta_ponto_referencia: saveVolta ? raw.volta_ponto_referencia.trim() || null : null,
+      volta_lat: saveVolta ? this.criancaVoltaLat() : null,
+      volta_lng: saveVolta ? this.criancaVoltaLng() : null,
+    };
 
     this.savingCrianca.set(true);
     this.errorMsg.set(null);
@@ -2715,20 +3452,25 @@ export class ParentDashboardComponent implements OnInit, OnDestroy {
       const editId = this.editingCriancaId();
       if (editId) {
         const updated = await this.vanKids.updateCrianca(editId, userId, {
-          nome,
-          escola_id: escola_id || null,
-          bairro_id: bairro_id || null,
-          foto_url,
+          nome: raw.nome,
+          escola_id: raw.escola_id || null,
+          bairro_id: raw.bairro_id || null,
+          foto_url: raw.foto_url,
+          ...addressPayload,
         });
         this.criancas.update((list) => list.map((c) => (c.id === editId ? updated : c)));
+        this.vinculos.update((list) =>
+          list.map((v) => (v.crianca_id === editId ? { ...v, criancas: updated } : v))
+        );
         this.showToast('Dados atualizados.');
       } else {
         const created = await this.vanKids.createCrianca({
           pai_id: userId,
-          nome,
-          escola_id: escola_id || null,
-          bairro_id: bairro_id || null,
-          foto_url,
+          nome: raw.nome,
+          escola_id: raw.escola_id || null,
+          bairro_id: raw.bairro_id || null,
+          foto_url: raw.foto_url,
+          ...addressPayload,
         });
         this.criancas.update((list) => [created, ...list]);
         this.conviteForm.patchValue({ crianca_id: created.id });
